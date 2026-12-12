@@ -1,6 +1,7 @@
 import {
   ClarificationRequest,
   ExtractedCommitmentDraft,
+  ExtractedListAdditionDraft,
   ExtractedReminderDraft,
   ExtractedTaskDraft,
   ExtractionResult,
@@ -31,6 +32,8 @@ const NON_PERSON_CAPITALIZED = new Set([
   'Buy', 'Call', 'Send', 'Finish', 'Check', 'We', 'My', 'The', 'This', 'That',
   'Tomorrow', 'Today', 'Next', 'Before', 'After', 'Project', 'Pro', 'Idea',
   'Bookmark', 'Reading', 'Muki', 'AM', 'PM', 'Uh', 'Um', 'To', 'Discuss',
+  'Also', 'Just', 'Car', 'Parked', 'Parking', 'Pillar', 'Add', 'Put',
+  'Grocery', 'Shopping', 'Locker', 'Pin', 'Gym', 'List', 'Meds',
 ]);
 
 function pad2(n: number): string {
@@ -292,15 +295,58 @@ function toTitleCase(input: string): string {
     .join(' ');
 }
 
+function parseListAddition(text: string): ExtractedListAdditionDraft | null {
+  const match = text.match(
+    /^(?:please\s+)?(?:add|put)\s+(.+?)\s+(?:to|on|onto|in|into)\s+(?:my|the|our)?\s*([a-z0-9][a-z0-9\s-]{1,36}?)\s+list(?:[.!?]|$)/i
+  );
+  if (!match) return null;
+  const rawItems = match[1]!.trim();
+  const rawListName = match[2]!.trim();
+  const items = rawItems
+    .split(/\s*,\s*|\s+and\s+|\s*&\s*/i)
+    .map((item) => item.replace(/^(?:some|a|an|the)\s+/i, '').replace(/[.!?]+$/, '').trim())
+    .filter((item) => item.length > 0);
+  if (items.length === 0) return null;
+  return {
+    listName: `${toTitleCase(rawListName)} List`,
+    items,
+  };
+}
+
+function splitIntoClauses(text: string): string[] {
+  const sentences = text
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const clauses: string[] = [];
+  for (const sentence of sentences) {
+    const parts = sentence.split(
+      /(?:,\s*|\s+)(?=(?:also\s+remind\s+me|and\s+also\s+|oh\s+and\s+|and\s+remind\s+me\b|plus\s+remind\s+me\b))/i
+    );
+    for (const part of parts) {
+      const cleaned = part
+        .replace(/^(?:also|and\s+also|oh\s+and|and|plus)\s+/i, '')
+        .trim();
+      if (cleaned.length > 0) clauses.push(cleaned);
+    }
+  }
+  return clauses.length > 0 ? clauses : [text];
+}
+
 function cleanActionTitle(raw: string): string {
   const normalized = normalizeSpeechForParsing(raw);
   const trimmed = normalized
+    .replace(/^.*?\bi\s+promised\s+[A-Z][a-z]+\s+(?:that\s+)?i\s+would\s+/i, '')
     .replace(
-      /^(?:remind\s+me\s+to|i\s+want\s+to|i'd\s+like\s+to|i\s+would\s+like\s+to|i\s+plan\s+to|i'm\s+going\s+to|i\s+need\s+to|i\s+should|i\s+have\s+to|i\s+must|i\s+promised\s+[A-Z][a-z]+\s+(?:that\s+)?i\s+would|please)\s+/i,
+      /^(?:also\s+|oh\s+and\s+)?(?:remind\s+me\s+to|i\s+want\s+to|i'd\s+like\s+to|i\s+would\s+like\s+to|i\s+plan\s+to|i'm\s+going\s+to|i\s+need\s+to|i\s+should|i\s+have\s+to|i\s+must|i\s+promised\s+[A-Z][a-z]+\s+(?:that\s+)?i\s+would|please)\s+/i,
       ''
     )
     .replace(
       /,?\s*(?:tomorrow|today|next\s+weekend|next\s+week|sometime\s+soon)\s*(?:,?\s*at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm))?/gi,
+      ''
+    )
+    .replace(
+      /,?\s*(?:on\s+)?(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday)\s*(?:,?\s*at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm))?/gi,
       ''
     )
     .replace(/,?\s*at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/gi, '')
@@ -346,10 +392,35 @@ export class LocalNluExtractor implements ExtractionProvider {
     const rawText = input.text.trim();
     const text = normalizeSpeechForParsing(rawText);
     const lower = text.toLowerCase();
-    const sentences = text
-      .split(/(?<=[.!?])\s+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const clauses = splitIntoClauses(text);
+
+    // Living List detection (e.g. "Add milk and eggs to my grocery list.")
+    const listAddition = parseListAddition(text);
+    if (listAddition) {
+      const listKeywords = Array.from(
+        new Set([
+          ...contentTokens(listAddition.listName),
+          ...listAddition.items.flatMap((it) => contentTokens(it)),
+        ])
+      ).slice(0, 16);
+      return validateExtractionResult({
+        primaryCategory: 'note',
+        secondaryCategories: [],
+        title: listAddition.listName,
+        summary: `Living list: ${listAddition.listName} (${listAddition.items.length} item${
+          listAddition.items.length === 1 ? '' : 's'
+        }).`,
+        keywords: listKeywords,
+        people: [],
+        projects: [],
+        tasks: [],
+        reminders: [],
+        commitments: [],
+        clarifications: [],
+        listAddition,
+        origin: this.origin,
+      });
+    }
 
     const people = extractPeople(text, input.knownPeople);
     const projects = extractProjects(text, input.knownProjects);
@@ -380,7 +451,7 @@ export class LocalNluExtractor implements ExtractionProvider {
         lower
       );
     const isFact =
-      /\b(passport|wifi\s+password|serial\s+number|blood\s+type|license|born\s+on|address\s+is|code\s+is)\b/i.test(
+      /\b(passport|wifi\s+password|serial\s+number|blood\s+type|license|born\s+on|address\s+is|code\s+is|parked\s+(?:at|in|on|near)|parking\s+(?:spot|bay|level|pillar|lot)|locker\s+(?:pin|code|number)|pin\s+is|gate\s+code|door\s+code|passcode|plate\s+number|room\s+number|seat\s+number|shoe\s+size|shirt\s+size|allergic\s+to)\b/i.test(
         lower
       );
     const isTaskStatement =
@@ -400,170 +471,188 @@ export class LocalNluExtractor implements ExtractionProvider {
       primaryCategory = 'reminder';
     } else if (isEvent) {
       primaryCategory = 'event';
-    } else if (isTaskStatement) {
-      primaryCategory = 'task';
     } else if (isFact) {
       primaryCategory = 'fact';
+    } else if (isTaskStatement) {
+      primaryCategory = 'task';
     } else if (projects.length > 0 && /\bproject\b/i.test(lower)) {
       primaryCategory = 'project';
-    } else if (people.length > 0 && sentences.length === 1 && text.length < 140) {
+    } else if (people.length > 0 && clauses.length === 1 && text.length < 140) {
       primaryCategory = 'person';
     }
 
-    // Commitment extraction
-    if (isCommitment) {
-      const commitmentAction = cleanActionTitle(text);
-      const personName = people[0] ?? null;
-      commitments.push({
-        summary: commitmentAction,
-        personName,
-        dueDate: temporal.dueDate,
-      });
-      tasks.push({
-        title: personName ? `${commitmentAction} (${personName})` : commitmentAction,
-        description: rawText,
-        priority: 'high',
-        dueDate: temporal.dueDate,
-        estimatedMinutes: estimateDurationMinutes(commitmentAction),
-        personName,
-        projectName: projects[0] ?? null,
-      });
-      secondaryCategories.add('task');
-      if (personName) secondaryCategories.add('person');
-    }
+    // Clause-by-clause structured extraction so compound brain dumps
+    // (e.g. "I promised Priya ... Also remind me to buy meds when I reach home.")
+    // extract EVERY task, commitment, and reminder linked to one original memory.
+    for (const clause of clauses) {
+      const cLower = clause.toLowerCase();
+      const cPeople = extractPeople(clause, input.knownPeople);
+      const cProjects = extractProjects(clause, input.knownProjects);
+      const cTemporal = parseTemporal(clause, input.now);
+      const cLocation = parseLocationTrigger(clause, input.savedPlaces);
 
-    // Location reminder extraction
-    if (location) {
-      const actionTitle = cleanActionTitle(text);
-      const needsClarification = location.matchedPlace === null;
-      const clarificationPrompt = needsClarification
-        ? `Where is "${location.placeLabel}" located? Save this place to activate your location reminder.`
-        : null;
+      const cPerson = cPeople[0] ?? (clauses.length === 1 ? (people[0] ?? null) : null);
+      const cProject = cProjects[0] ?? projects[0] ?? null;
+      const cDueDate =
+        cTemporal.dueDate ?? (clauses.length === 1 ? temporal.dueDate : null);
 
-      if (needsClarification && clarificationPrompt) {
-        clarifications.push({
-          id: `clar_loc_${location.placeLabel.toLowerCase().replace(/\s+/g, '_')}`,
-          field: 'location',
-          prompt: clarificationPrompt,
-          rawPhrase: location.rawPhrase,
-          resolved: false,
+      const cIsCommitment =
+        /\b(i\s+promised|promised\s+[a-z]+|i\s+committed|told\s+[a-z]+\s+i\s+would|owe\s+[a-z]+)\b/i.test(
+          clause
+        );
+      const cIsIdea =
+        /\b(thinking\s+about\s+creating|idea\b|what\s+if\s+we|concept\b|brainstorm|could\s+be\s+integrated|cool\s+present\s+idea|business\s+idea)\b/i.test(
+          clause
+        );
+      const cIsEvent =
+        /\b(meet\s+(?:my|with|up\s+with|[a-z]+)|meeting\s+with|talk\s+to\s+(?:my|[a-z]+)|catch\s+up\s+with|dinner\s+with|lunch\s+with|flight\s+to|appointment\s+at|conference\s+on)\b/i.test(
+          cLower
+        );
+      const cIsTaskStatement =
+        /\b(i\s+need\s+to|i\s+want\s+to|i'd\s+like\s+to|i\s+plan\s+to|i'm\s+going\s+to|i\s+should|i\s+have\s+to|i\s+must|todo:|buy\s+\w+|call\s+\w+|send\s+\w+|finish\s+\w+|pick\s+up|talk\s+to\s+\w+|meet\s+\w+|schedule\s+\w+|discuss\s+\w+)\b/i.test(
+          cLower
+        );
+      const cIsFact =
+        /\b(passport|wifi\s+password|serial\s+number|blood\s+type|license|born\s+on|address\s+is|code\s+is|parked\s+(?:at|in|on|near)|parking\s+(?:spot|bay|level|pillar|lot)|locker\s+(?:pin|code|number)|pin\s+is|gate\s+code|door\s+code|passcode|plate\s+number|room\s+number|seat\s+number)\b/i.test(
+          cLower
+        );
+
+      if (cIsCommitment) {
+        const commitmentAction = cleanActionTitle(clause);
+        commitments.push({
+          summary: commitmentAction,
+          personName: cPerson,
+          dueDate: cDueDate,
         });
-      }
-
-      reminders.push({
-        title: actionTitle,
-        triggerType: 'location',
-        triggerAt: null,
-        recurrence: 'none',
-        locationEvent: location.locationEvent,
-        placeLabel: location.placeLabel,
-        needsClarification,
-        clarificationPrompt,
-      });
-
-      if (!isCommitment) {
         tasks.push({
-          title: actionTitle,
-          description: rawText,
-          priority: inferPriority(text),
-          dueDate: temporal.dueDate,
-          estimatedMinutes: estimateDurationMinutes(actionTitle),
-          personName: people[0] ?? null,
-          projectName: projects[0] ?? null,
-        });
-      }
-      secondaryCategories.add('reminder');
-      secondaryCategories.add('task');
-    } else if (/\bremind\s+me\b/i.test(lower)) {
-      const actionTitle = cleanActionTitle(text);
-      const needsClarification = temporal.isAmbiguous || temporal.triggerAt === null;
-      const clarificationPrompt = needsClarification
-        ? `When should Muki remind you to "${actionTitle}"? Please pick a specific date and time.`
-        : null;
-
-      if (needsClarification && clarificationPrompt) {
-        clarifications.push({
-          id: 'clar_time_ambiguous',
-          field: 'date',
-          prompt: clarificationPrompt,
-          rawPhrase: temporal.rawPhrase ?? 'unspecified time',
-          resolved: false,
-        });
-      }
-
-      reminders.push({
-        title: actionTitle,
-        triggerType: 'time',
-        triggerAt: needsClarification ? null : temporal.triggerAt,
-        recurrence: temporal.recurrence,
-        locationEvent: null,
-        placeLabel: null,
-        needsClarification,
-        clarificationPrompt,
-      });
-
-      if (!isCommitment) {
-        tasks.push({
-          title: actionTitle,
-          description: rawText,
-          priority: inferPriority(text),
-          dueDate: temporal.dueDate,
-          estimatedMinutes: estimateDurationMinutes(actionTitle),
-          personName: people[0] ?? null,
-          projectName: projects[0] ?? null,
-        });
-      }
-      secondaryCategories.add('reminder');
-      secondaryCategories.add('task');
-    } else if (!isCommitment) {
-      // Actionable event or task with explicit intent/time (e.g., "I want to meet my neighbor tomorrow at 10:00 a.m.")
-      if (isEvent || (isTaskStatement && !isIdea)) {
-        const actionTitle = cleanActionTitle(text);
-        tasks.push({
-          title: actionTitle,
-          description: rawText,
-          priority: inferPriority(text),
-          dueDate: temporal.dueDate,
-          estimatedMinutes: estimateDurationMinutes(actionTitle),
-          personName: people[0] ?? null,
-          projectName: projects[0] ?? null,
+          title: cPerson ? `${commitmentAction} (${cPerson})` : commitmentAction,
+          description: clauses.length > 1 ? clause : rawText,
+          priority: 'high',
+          dueDate: cDueDate,
+          estimatedMinutes: estimateDurationMinutes(commitmentAction),
+          personName: cPerson,
+          projectName: cProject,
         });
         secondaryCategories.add('task');
+        if (cPerson) secondaryCategories.add('person');
+      }
 
-        // Create a scheduled reminder automatically ONLY when user stated a specific clock time (e.g. "at 10:00 a.m.")
-        if (temporal.hasExplicitTime && temporal.triggerAt) {
-          reminders.push({
-            title: actionTitle,
-            triggerType: 'time',
-            triggerAt: temporal.triggerAt,
-            recurrence: temporal.recurrence,
-            locationEvent: null,
-            placeLabel: null,
-            needsClarification: false,
-            clarificationPrompt: null,
-          });
-          secondaryCategories.add('reminder');
-        }
-      } else {
-        // Check individual follow-up sentences inside ideas/notes (e.g., "I should research the idea next weekend.")
-        for (const sentence of sentences) {
-          if (
-            /\b(i\s+need\s+to|i\s+want\s+to|i\s+should|i\s+have\s+to|i\s+must|todo:)\b/i.test(
-              sentence
-            )
-          ) {
-            const sentTemporal = parseTemporal(sentence, input.now);
-            const actionTitle = cleanActionTitle(sentence);
-            tasks.push({
-              title: actionTitle,
-              description: sentence,
-              priority: inferPriority(sentence),
-              dueDate: sentTemporal.dueDate ?? temporal.dueDate,
-              estimatedMinutes: estimateDurationMinutes(actionTitle),
-              personName: people[0] ?? null,
-              projectName: projects[0] ?? null,
+      if (cLocation) {
+        const actionTitle = cleanActionTitle(clause);
+        const needsClarification = cLocation.matchedPlace === null;
+        const clarificationPrompt = needsClarification
+          ? `Where is "${cLocation.placeLabel}" located? Save this place to activate your location reminder.`
+          : null;
+
+        if (needsClarification && clarificationPrompt) {
+          const clarId = `clar_loc_${cLocation.placeLabel.toLowerCase().replace(/\s+/g, '_')}`;
+          if (!clarifications.some((c) => c.id === clarId)) {
+            clarifications.push({
+              id: clarId,
+              field: 'location',
+              prompt: clarificationPrompt,
+              rawPhrase: cLocation.rawPhrase,
+              resolved: false,
             });
-            secondaryCategories.add('task');
+          }
+        }
+
+        reminders.push({
+          title: actionTitle,
+          triggerType: 'location',
+          triggerAt: null,
+          recurrence: 'none',
+          locationEvent: cLocation.locationEvent,
+          placeLabel: cLocation.placeLabel,
+          needsClarification,
+          clarificationPrompt,
+        });
+
+        if (!cIsCommitment) {
+          tasks.push({
+            title: actionTitle,
+            description: clauses.length > 1 ? clause : rawText,
+            priority: inferPriority(clause),
+            dueDate: cTemporal.dueDate,
+            estimatedMinutes: estimateDurationMinutes(actionTitle),
+            personName: cPerson,
+            projectName: cProject,
+          });
+        }
+        secondaryCategories.add('reminder');
+        secondaryCategories.add('task');
+      } else if (/\bremind\s+me\b/i.test(cLower)) {
+        const actionTitle = cleanActionTitle(clause);
+        const needsClarification = cTemporal.isAmbiguous || cTemporal.triggerAt === null;
+        const clarificationPrompt = needsClarification
+          ? `When should Muki remind you to "${actionTitle}"? Please pick a specific date and time.`
+          : null;
+
+        if (needsClarification && clarificationPrompt) {
+          clarifications.push({
+            id: `clar_time_ambiguous_${clarifications.length + 1}`,
+            field: 'date',
+            prompt: clarificationPrompt,
+            rawPhrase: cTemporal.rawPhrase ?? 'unspecified time',
+            resolved: false,
+          });
+        }
+
+        reminders.push({
+          title: actionTitle,
+          triggerType: 'time',
+          triggerAt: needsClarification ? null : cTemporal.triggerAt,
+          recurrence: cTemporal.recurrence,
+          locationEvent: null,
+          placeLabel: null,
+          needsClarification,
+          clarificationPrompt,
+        });
+
+        if (!cIsCommitment) {
+          tasks.push({
+            title: actionTitle,
+            description: clauses.length > 1 ? clause : rawText,
+            priority: inferPriority(clause),
+            dueDate: cTemporal.dueDate,
+            estimatedMinutes: estimateDurationMinutes(actionTitle),
+            personName: cPerson,
+            projectName: cProject,
+          });
+        }
+        secondaryCategories.add('reminder');
+        secondaryCategories.add('task');
+      } else if (!cIsCommitment && !cIsFact) {
+        // Explicit follow-up intent inside an idea (e.g., "I should research the idea next weekend.")
+        const hasFollowUpCue =
+          /\b(i\s+need\s+to|i\s+want\s+to|i\s+should|i\s+have\s+to|i\s+must|todo:)\b/i.test(
+            clause
+          );
+        if (cIsEvent || (cIsTaskStatement && (!cIsIdea || hasFollowUpCue))) {
+          const actionTitle = cleanActionTitle(clause);
+          tasks.push({
+            title: actionTitle,
+            description: clauses.length > 1 ? clause : rawText,
+            priority: inferPriority(clause),
+            dueDate: cDueDate,
+            estimatedMinutes: estimateDurationMinutes(actionTitle),
+            personName: cPerson,
+            projectName: cProject,
+          });
+          secondaryCategories.add('task');
+
+          if (cTemporal.hasExplicitTime && cTemporal.triggerAt) {
+            reminders.push({
+              title: actionTitle,
+              triggerType: 'time',
+              triggerAt: cTemporal.triggerAt,
+              recurrence: cTemporal.recurrence,
+              locationEvent: null,
+              placeLabel: null,
+              needsClarification: false,
+              clarificationPrompt: null,
+            });
+            secondaryCategories.add('reminder');
           }
         }
       }

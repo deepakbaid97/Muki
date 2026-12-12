@@ -1,4 +1,5 @@
 import {
+  AssistantMessage,
   AudioAsset,
   CommitmentRecord,
   ExtractionResult,
@@ -80,6 +81,22 @@ export interface SecureVaultPort {
   setSecret(key: string, value: string): Promise<void>;
   getSecret(key: string): Promise<string | null>;
   deleteSecret(key: string): Promise<void>;
+}
+
+/**
+ * Optional Tier 2 seam: allows an isolated AI Labs adapter to optionally polish
+ * or synthesize grounded Vault answers over retrieved local memories while keeping
+ * core 100% offline, deterministic, and fail-closed.
+ */
+export interface VaultAiEnhancer {
+  readonly id: string;
+  readonly origin: ProcessingOrigin;
+  enhanceAnswer(input: {
+    question: string;
+    baseAnswer: AssistantMessage;
+    contextMemories: readonly Memory[];
+    settings: PrivacySettings;
+  }): Promise<AssistantMessage>;
 }
 
 export interface MukiRepository {

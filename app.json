@@ -54,7 +54,8 @@
           ]
         }
       ],
-      "./plugins/withWindowsCmakeFix.cjs"
+      "./plugins/withWindowsCmakeFix.cjs",
+      "./plugins/withPixelQuickCapture.cjs"
     ]
   }
 }

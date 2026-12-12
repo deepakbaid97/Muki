@@ -75,6 +75,11 @@ const CommitmentDraftSchema = z.object({
   dueDate: z.string().nullable(),
 });
 
+const ListAdditionDraftSchema = z.object({
+  listName: z.string().min(1).max(100),
+  items: z.array(z.string().min(1).max(160)).min(1).max(30),
+});
+
 const ExtractionResultSchema = z.object({
   primaryCategory: CategorySchema,
   secondaryCategories: z.array(CategorySchema),
@@ -87,6 +92,7 @@ const ExtractionResultSchema = z.object({
   reminders: z.array(ReminderDraftSchema).max(20),
   commitments: z.array(CommitmentDraftSchema).max(20),
   clarifications: z.array(ClarificationSchema).max(10),
+  listAddition: ListAdditionDraftSchema.optional(),
   origin: OriginSchema,
 });
 

@@ -13,7 +13,7 @@ module.exports = function withWindowsCmakeFix(config) {
       if (idx !== -1) {
         const lineEnd = contents.indexOf('\n', idx);
         const injection =
-          '\n        externalNativeBuild {\n            cmake {\n                arguments "-DCMAKE_OBJECT_PATH_MAX=100"\n            }\n        }';
+          '\n        externalNativeBuild {\n            cmake {\n                arguments "-DCMAKE_OBJECT_PATH_MAX=128"\n            }\n        }';
         contents = contents.slice(0, lineEnd) + injection + contents.slice(lineEnd);
       }
     }

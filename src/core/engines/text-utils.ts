@@ -66,6 +66,11 @@ const CONCEPT_CLUSTERS: Record<string, readonly string[]> = {
     'flight', 'train', 'hotel', 'trip', 'travel', 'packing', 'airport',
     'passport', 'visa', 'booking', 'itinerary',
   ],
+  parking_codes_facts: [
+    'park', 'parked', 'parking', 'car', 'pillar', 'bay', 'level', 'garage',
+    'locker', 'pin', 'code', 'passcode', 'password', 'wifi', 'gate', 'door',
+    'room', 'seat', 'plate', 'size',
+  ],
 };
 
 const WORD_TO_CONCEPTS = new Map<string, string[]>();

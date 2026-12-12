@@ -36,6 +36,7 @@ import {
   MukiRepository,
   NotificationPort,
   TranscriptionProvider,
+  VaultAiEnhancer,
 } from '../ports/interfaces';
 import {
   assertAiOriginAllowed,
@@ -53,6 +54,8 @@ export interface MukiServiceDeps {
   readonly extractionProvider: ExtractionProvider;
   readonly clock: ClockPort;
   readonly ids: IdGeneratorPort;
+  /** Optional Tier 2 seam: never invoked unless explicitly registered and enabled */
+  readonly vaultAiEnhancer?: VaultAiEnhancer;
 }
 
 export interface CaptureOutcome {
@@ -254,6 +257,101 @@ export class MukiService {
       });
       const extracted = validateExtractionResult(rawExtracted);
       const nowIso = this.deps.clock.nowIso();
+
+      // Living Lists: merge "Add X to my grocery list" into ONE living list memory
+      if (extracted.listAddition) {
+        const { listName, items } = extracted.listAddition;
+        const existingMemories = await this.deps.repo.listMemories({
+          includeDemo: workingMemory.isDemoData,
+        });
+        const existingList = existingMemories.find(
+          (m) =>
+            m.id !== workingMemory.id &&
+            m.title.toLowerCase() === listName.toLowerCase()
+        );
+
+        if (existingList) {
+          const existingLines = existingList.content
+            .split('\n')
+            .map((l) => l.trim())
+            .filter(Boolean);
+          const existingLower = new Set(
+            existingLines.map((l) => l.replace(/^[•\-*\u2022]\s*/, '').toLowerCase())
+          );
+          const newLines = items
+            .filter((it) => !existingLower.has(it.toLowerCase()))
+            .map((it) => `• ${it}`);
+          const mergedContent = [...existingLines, ...newLines].join('\n');
+          const mergedKeywords = Array.from(
+            new Set([...existingList.aiKeywords, ...extracted.keywords])
+          ).slice(0, 30);
+
+          const updatedList: Memory = {
+            ...existingList,
+            content: mergedContent,
+            aiSummary: `Living list: ${listName} (${existingLines.length + newLines.length} items).`,
+            aiKeywords: mergedKeywords,
+            processingStatus: 'processed',
+            processingError: null,
+            needsReview: false,
+            updatedAt: nowIso,
+          };
+          await this.deps.repo.saveMemory(updatedList);
+
+          // Remove the temporary text-only capture shell so only ONE living list exists.
+          // If original audio exists, preserve it untouched (Rule: never silently delete user audio).
+          if (!workingMemory.audioAssetId) {
+            await this.deps.repo.deleteMemory(workingMemory.id);
+          } else {
+            await this.deps.repo.saveMemory({
+              ...workingMemory,
+              title: `${listName} (Voice update)`,
+              category: 'note',
+              aiSummary: `Added to ${listName}: ${items.join(', ')}.`,
+              aiKeywords: extracted.keywords,
+              processingStatus: 'processed',
+              processingError: null,
+              needsReview: false,
+              updatedAt: nowIso,
+            });
+          }
+
+          return {
+            memory: updatedList,
+            audioAsset,
+            tasks: [],
+            reminders: [],
+            commitments: [],
+            suggestedRelations: [],
+          };
+        }
+
+        // First creation of this living list
+        const formattedListContent = items.map((it) => `• ${it}`).join('\n');
+        const createdList: Memory = {
+          ...workingMemory,
+          title: listName,
+          content: formattedListContent,
+          category: 'note',
+          aiSummary: `Living list: ${listName} (${items.length} item${items.length === 1 ? '' : 's'}).`,
+          aiKeywords: extracted.keywords,
+          processingStatus: 'processed',
+          processingError: null,
+          processingOrigin: extracted.origin,
+          needsReview: false,
+          clarifications: [],
+          updatedAt: nowIso,
+        };
+        await this.deps.repo.saveMemory(createdList);
+        return {
+          memory: createdList,
+          audioAsset,
+          tasks: [],
+          reminders: [],
+          commitments: [],
+          suggestedRelations: [],
+        };
+      }
 
       // Upsert People
       const personIdByName = new Map<string, string>();
@@ -779,22 +877,47 @@ export class MukiService {
     question: string,
     history: readonly AssistantMessage[]
   ): Promise<AssistantMessage> {
-    const [memories, tasks, commitments, relations] = await Promise.all([
+    const [memories, tasks, commitments, reminders, relations, settings] = await Promise.all([
       this.listMemories(),
       this.listTasks(),
       this.listCommitments(),
+      this.listReminders(),
       this.deps.repo.listAllRelations(),
+      this.deps.repo.getPrivacySettings(),
     ]);
 
-    return this.assistantEngine.answer({
-      question: sanitizeUserText(question),
+    const cleanQuestion = sanitizeUserText(question);
+    const baseAnswer = this.assistantEngine.answer({
+      question: cleanQuestion,
       history,
       memories,
       tasks,
       commitments,
+      reminders,
       relations,
       now: this.deps.clock.now(),
     });
+
+    // Optional Tier 2 enhancer seam (fail-closed: always falls back to grounded offline answer)
+    if (this.deps.vaultAiEnhancer) {
+      try {
+        assertAiOriginAllowed(
+          this.deps.vaultAiEnhancer.origin,
+          settings,
+          'vault-ai-enhance'
+        );
+        return await this.deps.vaultAiEnhancer.enhanceAnswer({
+          question: cleanQuestion,
+          baseAnswer,
+          contextMemories: memories.slice(0, 12),
+          settings,
+        });
+      } catch {
+        return baseAnswer;
+      }
+    }
+
+    return baseAnswer;
   }
 
   async getDailyPlan(availableMinutes: number): Promise<DailyPlanProposal> {

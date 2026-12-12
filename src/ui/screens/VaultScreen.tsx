@@ -9,6 +9,7 @@ const QUICK_FILTERS: { id: 'all' | MemoryCategory; label: string }[] = [
   { id: 'all', label: 'All' },
   { id: 'idea', label: 'Ideas' },
   { id: 'commitment', label: 'Promises' },
+  { id: 'fact', label: 'Facts' },
   { id: 'decision', label: 'Decisions' },
   { id: 'task', label: 'Tasks' },
   { id: 'project', label: 'Projects' },
@@ -26,7 +27,7 @@ function categoryDotColor(cat: MemoryCategory, colors: ReturnType<typeof useMuki
 function isQuestionLike(q: string): boolean {
   const lower = q.trim().toLowerCase();
   if (lower.endsWith('?')) return true;
-  return /^(what|when|who|where|why|how|did|do|should|summarize|tell\s+me|show\s+me|find|i\s+have\s+)/.test(
+  return /^(what|what's|whats|when|who|where|where's|why|how|how's|am\s+i|did|do|should|summarize|tell\s+me|show\s+me|check|find|i\s+have\s+)/.test(
     lower
   );
 }
@@ -110,15 +111,19 @@ export function VaultScreen() {
     return memories.filter((m) => m.category === selectedFilter);
   }, [searchHits, selectedFilter, memories]);
 
-  // Extract concise 1-line headline from grounded answer
-  const answerHeadline = useMemo(() => {
-    if (!activeAnswer) return '';
-    const firstLine = activeAnswer.text.split('\n')[0] ?? activeAnswer.text;
-    const secondLine = activeAnswer.text.split('\n')[1];
-    if (firstLine.endsWith(':') && secondLine) {
-      return secondLine.replace(/^[•\-0-9.]+\s*/, '').trim();
+  // Split grounded answer into concise headline + scannable detail lines (for day-shape & living lists)
+  const answerParts = useMemo(() => {
+    if (!activeAnswer) return { headline: '', details: [] as string[] };
+    const lines = activeAnswer.text
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) return { headline: '', details: [] as string[] };
+    if (lines.length === 1) return { headline: lines[0]!, details: [] as string[] };
+    if (lines[0]!.endsWith(':')) {
+      return { headline: lines[0]!.slice(0, -1), details: lines.slice(1, 6) };
     }
-    return firstLine.trim();
+    return { headline: lines[0]!, details: lines.slice(1, 6) };
   }, [activeAnswer]);
 
   return (
@@ -226,22 +231,40 @@ export function VaultScreen() {
               { color: c.textPrimary, fontFamily: f.serifMedium },
             ]}
           >
-            {answerHeadline}
+            {answerParts.headline}
           </Text>
+
+          {answerParts.details.length > 0 && (
+            <View style={styles.answerDetailList}>
+              {answerParts.details.map((line, idx) => (
+                <Text
+                  key={`${idx}_${line.slice(0, 12)}`}
+                  style={[
+                    styles.answerDetailLine,
+                    { color: c.textPrimary, fontFamily: f.sansRegular },
+                  ]}
+                >
+                  {line}
+                </Text>
+              ))}
+            </View>
+          )}
 
           {activeAnswer.citations[0] && (
             <>
-              <Text
-                numberOfLines={2}
-                style={[
-                  styles.answerQuote,
-                  { color: c.textSecondary, fontFamily: f.sansRegular },
-                ]}
-              >
-                “{activeAnswer.citations[0].excerpt}”
-              </Text>
+              {answerParts.details.length === 0 && (
+                <Text
+                  numberOfLines={2}
+                  style={[
+                    styles.answerQuote,
+                    { color: c.textSecondary, fontFamily: f.sansRegular },
+                  ]}
+                >
+                  “{activeAnswer.citations[0].excerpt}”
+                </Text>
+              )}
               <View style={styles.citationRow}>
-                {activeAnswer.citations.slice(0, 2).map((cit) => (
+                {activeAnswer.citations.slice(0, 3).map((cit) => (
                   <Pressable
                     key={cit.memoryId}
                     onPress={() => openMemoryDetail(cit.memoryId)}
@@ -304,14 +327,23 @@ export function VaultScreen() {
         </ScrollView>
       )}
 
-      {/* Quick People / Projects Jump Chips (only when populated and not searching) */}
-      {!query.trim() && selectedFilter === 'all' && (people.length > 0 || projects.length > 0) && (
+      {/* Quiet Starter Query Suggestions + Entity Jump Chips (only when not searching) */}
+      {!query.trim() && selectedFilter === 'all' && memories.length > 0 && (
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.entityRow}
         >
-          {people.slice(0, 5).map((p) => (
+          <Pressable
+            onPress={() => handleAskSubmit("What's my day like tomorrow?")}
+            style={[styles.entityChip, { backgroundColor: c.surface, borderColor: c.border }]}
+          >
+            <Ionicons name="calendar-outline" size={12} color={c.accent} />
+            <Text style={[styles.entityText, { color: c.textPrimary, fontFamily: f.sansMedium }]}>
+              Tomorrow&apos;s day?
+            </Text>
+          </Pressable>
+          {people.slice(0, 4).map((p) => (
             <Pressable
               key={p.id}
               onPress={() => handleAskSubmit(`What did I promise ${p.name}?`)}
@@ -323,7 +355,7 @@ export function VaultScreen() {
               </Text>
             </Pressable>
           ))}
-          {projects.slice(0, 4).map((p) => (
+          {projects.slice(0, 3).map((p) => (
             <Pressable
               key={p.id}
               onPress={() => setQuery(p.name)}
@@ -447,9 +479,16 @@ const styles = StyleSheet.create({
     fontSize: 11,
   },
   answerHeadline: {
-    fontSize: 25,
-    lineHeight: 31,
+    fontSize: 23,
+    lineHeight: 29,
     letterSpacing: -0.3,
+  },
+  answerDetailList: {
+    gap: 6,
+  },
+  answerDetailLine: {
+    fontSize: 14,
+    lineHeight: 20,
   },
   answerQuote: {
     fontSize: 13,

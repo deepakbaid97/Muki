@@ -249,6 +249,11 @@ export interface ExtractedCommitmentDraft {
   readonly dueDate: string | null;
 }
 
+export interface ExtractedListAdditionDraft {
+  readonly listName: string;
+  readonly items: readonly string[];
+}
+
 export interface ExtractionResult {
   readonly primaryCategory: MemoryCategory;
   readonly secondaryCategories: readonly MemoryCategory[];
@@ -261,6 +266,7 @@ export interface ExtractionResult {
   readonly reminders: readonly ExtractedReminderDraft[];
   readonly commitments: readonly ExtractedCommitmentDraft[];
   readonly clarifications: readonly ClarificationRequest[];
+  readonly listAddition?: ExtractedListAdditionDraft;
   readonly origin: ProcessingOrigin;
 }
 

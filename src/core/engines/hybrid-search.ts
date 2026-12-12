@@ -65,13 +65,21 @@ export class HybridSearchEngine {
       const docTrigrams = charTrigrams(`${doc.memory.title} ${doc.memory.content}`);
       const fuzzyScore = jaccardSets(queryTrigrams, docTrigrams);
 
-      // 4. Category hint bonus ("idea about...", "decision about...", "promised...")
+      // 4. Category hint bonus ("idea about...", "decision about...", "promised...", quick facts)
       let categoryBonus = 0;
       const qLower = cleanQuery.toLowerCase();
       if (/\bidea\b/.test(qLower) && doc.memory.category === 'idea') categoryBonus = 0.12;
       else if (/\bdecid|decision\b/.test(qLower) && doc.memory.category === 'decision') categoryBonus = 0.12;
       else if (/\bpromis|commit\b/.test(qLower) && doc.memory.category === 'commitment') categoryBonus = 0.12;
       else if (/\btask\b/.test(qLower) && doc.memory.category === 'task') categoryBonus = 0.08;
+      else if (
+        /\b(where\s+did\s+i|park|pin|code|password|passcode|locker|wifi|gate|plate|room\s+number|size)\b/.test(
+          qLower
+        ) &&
+        doc.memory.category === 'fact'
+      ) {
+        categoryBonus = 0.14;
+      }
 
       const combinedScore =
         normalizedLexical * 0.55 +
