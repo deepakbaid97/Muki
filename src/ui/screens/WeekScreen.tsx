@@ -94,41 +94,11 @@ export function WeekScreen() {
         </Pressable>
       </View>
 
-      {/* Header: This Week + Focus Time Segmented Pill */}
+      {/* Header: This Week */}
       <View style={styles.headerRow}>
         <Text style={[styles.title, { color: c.textPrimary, fontFamily: f.serifMedium }]}>
           This Week
         </Text>
-        <View style={[styles.focusPill, { backgroundColor: c.surfaceElevated }]}>
-          {FOCUS_OPTIONS.map((opt) => {
-            const active = availableMinutes === opt.minutes;
-            return (
-              <Pressable
-                key={opt.minutes}
-                onPress={() => {
-                  setAvailableMinutes(opt.minutes);
-                  setSelectedDayIdx(0);
-                }}
-                style={[
-                  styles.focusBtn,
-                  active && { backgroundColor: c.accent },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.focusText,
-                    {
-                      color: active ? c.accentText : c.textSecondary,
-                      fontFamily: f.sansSemiBold,
-                    },
-                  ]}
-                >
-                  {opt.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
       </View>
 
       {/* 7-Day Visual Rhythm Strip */}
@@ -212,13 +182,50 @@ export function WeekScreen() {
         <View style={styles.cardHeaderRow}>
           <Text style={[styles.cardSubHeader, { color: c.textSecondary, fontFamily: f.sansMedium }]}>
             {isTodaySelected
-              ? `${availableMinutes / 60}h realistic plan · ${planTasks.length} item${planTasks.length === 1 ? '' : 's'}`
+              ? `Today's plan · ${planTasks.length} item${planTasks.length === 1 ? '' : 's'}`
               : `${selectedDay?.dayLabel ?? ''} · ${planTasks.length} item${planTasks.length === 1 ? '' : 's'}`}
           </Text>
-          <Text style={[styles.cardSideLabel, { color: c.textMuted, fontFamily: f.sansMedium }]}>
-            {selectedDay?.isOverloaded ? 'Heavy day' : isTodaySelected ? 'Today' : ''}
-          </Text>
+          {!isTodaySelected && selectedDay?.isOverloaded && (
+            <Text style={[styles.cardSideLabel, { color: c.terracotta, fontFamily: f.sansMedium }]}>
+              Heavy day
+            </Text>
+          )}
         </View>
+
+        {isTodaySelected && (
+          <View style={styles.freeTimeRow}>
+            <Text style={[styles.freeTimeLabel, { color: c.textMuted, fontFamily: f.sansMedium }]}>
+              Free time
+            </Text>
+            <View style={[styles.focusPill, { backgroundColor: c.surfaceElevated }]}>
+              {FOCUS_OPTIONS.map((opt) => {
+                const active = availableMinutes === opt.minutes;
+                return (
+                  <Pressable
+                    key={opt.minutes}
+                    onPress={() => setAvailableMinutes(opt.minutes)}
+                    style={[
+                      styles.focusBtn,
+                      active && { backgroundColor: c.accent },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.focusText,
+                        {
+                          color: active ? c.accentText : c.textSecondary,
+                          fontFamily: f.sansSemiBold,
+                        },
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        )}
 
         {planTasks.length === 0 ? (
           <Text style={[styles.emptyRowText, { color: c.textMuted, fontFamily: f.sansRegular }]}>
@@ -441,7 +448,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    marginBottom: 6,
+  },
+  freeTimeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     marginBottom: 8,
+  },
+  freeTimeLabel: {
+    fontSize: 12,
   },
   cardSubHeader: {
     fontSize: 13,
