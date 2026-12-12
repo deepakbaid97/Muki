@@ -1,7 +1,7 @@
 import React from 'react';
-import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useFonts } from 'expo-font';
 import {
@@ -15,7 +15,7 @@ import {
   PlusJakartaSans_600SemiBold,
   PlusJakartaSans_700Bold,
 } from '@expo-google-fonts/plus-jakarta-sans';
-import { MukiProvider, useMuki } from './src/ui/context/MukiContext';
+import { ActiveTab, MukiProvider, useMuki } from './src/ui/context/MukiContext';
 import { NowScreen } from './src/ui/screens/NowScreen';
 import { VaultScreen } from './src/ui/screens/VaultScreen';
 import { WeekScreen } from './src/ui/screens/WeekScreen';
@@ -24,6 +24,17 @@ import { MemoryDetailModal } from './src/ui/components/MemoryDetailModal';
 import { ReviewSheetModal } from './src/ui/components/ReviewSheetModal';
 import { PrivacySettingsModal } from './src/ui/components/PrivacySettingsModal';
 import { CARD_SHADOW } from './src/ui/theme/tokens';
+
+const NAV_ITEMS: {
+  id: ActiveTab;
+  label: string;
+  icon: keyof typeof Ionicons.glyphMap;
+  activeIcon: keyof typeof Ionicons.glyphMap;
+}[] = [
+  { id: 'now', label: 'Now', icon: 'sunny-outline', activeIcon: 'sunny' },
+  { id: 'vault', label: 'Vault', icon: 'folder-open-outline', activeIcon: 'folder-open' },
+  { id: 'week', label: 'Week', icon: 'calendar-outline', activeIcon: 'calendar' },
+];
 
 function MukiShell() {
   const {
@@ -34,6 +45,7 @@ function MukiShell() {
     openCapture,
     toastMessage,
   } = useMuki();
+  const insets = useSafeAreaInsets();
 
   const c = theme.colors;
   const f = theme.fonts;
@@ -61,7 +73,13 @@ function MukiShell() {
       {toastMessage && (
         <View
           pointerEvents="none"
-          style={[styles.toast, { backgroundColor: c.textPrimary }]}
+          style={[
+            styles.toast,
+            {
+              backgroundColor: c.textPrimary,
+              bottom: Math.max(insets.bottom, 16) + 84,
+            },
+          ]}
         >
           <Text style={[styles.toastText, { color: c.bg, fontFamily: f.sansMedium }]}>
             {toastMessage}
@@ -69,44 +87,57 @@ function MukiShell() {
         </View>
       )}
 
-      {/* Floating Minimal Bottom Dock: Now | Mic Capture | Vault | Week */}
-      <View pointerEvents="box-none" style={styles.dockOuter}>
-        <View
-          style={[
-            styles.dockPill,
-            CARD_SHADOW,
-            { backgroundColor: c.surface, borderColor: c.border },
-          ]}
-        >
-          {/* Now Tab */}
-          <Pressable
-            accessibilityRole="tab"
-            accessibilityState={{ selected: activeTab === 'now' }}
-            onPress={() => setActiveTab('now')}
+      {/* Balanced Floating Bottom Bar: Symmetrical 3-Tab Pill + Dedicated Thumb Mic Orb */}
+      <View
+        pointerEvents="box-none"
+        style={[
+          styles.dockOuter,
+          { bottom: Math.max(insets.bottom + 8, 18) },
+        ]}
+      >
+        <View style={styles.dockRow}>
+          <View
             style={[
-              styles.dockTab,
-              activeTab === 'now' && { backgroundColor: c.accent },
+              styles.navPill,
+              CARD_SHADOW,
+              { backgroundColor: c.surface, borderColor: c.border },
             ]}
           >
-            <Ionicons
-              name={activeTab === 'now' ? 'sunny' : 'sunny-outline'}
-              size={19}
-              color={activeTab === 'now' ? c.accentText : c.textSecondary}
-            />
-            <Text
-              style={[
-                styles.dockLabel,
-                {
-                  color: activeTab === 'now' ? c.accentText : c.textSecondary,
-                  fontFamily: f.sansMedium,
-                },
-              ]}
-            >
-              Now
-            </Text>
-          </Pressable>
+            {NAV_ITEMS.map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <Pressable
+                  key={item.id}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => setActiveTab(item.id)}
+                  style={[
+                    styles.navTab,
+                    active && { backgroundColor: c.accentSoft },
+                  ]}
+                >
+                  <Ionicons
+                    name={active ? item.activeIcon : item.icon}
+                    size={18}
+                    color={active ? c.accent : c.textSecondary}
+                  />
+                  <Text
+                    style={[
+                      styles.navLabel,
+                      {
+                        color: active ? c.accent : c.textSecondary,
+                        fontFamily: active ? f.sansSemiBold : f.sansMedium,
+                      },
+                    ]}
+                  >
+                    {item.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
 
-          {/* Prominent Tactile Voice Capture Orb (Tap = Voice, Long-Press = Type) */}
+          {/* Standalone Tactile Voice Capture Orb (Tap = Voice, Long-Press = Type) */}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Capture voice thought. Long press to type."
@@ -114,66 +145,10 @@ function MukiShell() {
             onLongPress={() => openCapture('text')}
             style={[
               styles.micOrb,
-              { backgroundColor: c.accent, shadowColor: c.accent },
+              { backgroundColor: c.accent, shadowColor: '#000' },
             ]}
           >
-            <Ionicons name="mic-outline" size={25} color={c.accentText} />
-          </Pressable>
-
-          {/* Vault Tab (Unified Ask + Memory) */}
-          <Pressable
-            accessibilityRole="tab"
-            accessibilityState={{ selected: activeTab === 'vault' }}
-            onPress={() => setActiveTab('vault')}
-            style={[
-              styles.dockTab,
-              activeTab === 'vault' && { backgroundColor: c.accent },
-            ]}
-          >
-            <Ionicons
-              name={activeTab === 'vault' ? 'folder-open' : 'folder-open-outline'}
-              size={19}
-              color={activeTab === 'vault' ? c.accentText : c.textSecondary}
-            />
-            <Text
-              style={[
-                styles.dockLabel,
-                {
-                  color: activeTab === 'vault' ? c.accentText : c.textSecondary,
-                  fontFamily: f.sansMedium,
-                },
-              ]}
-            >
-              Vault
-            </Text>
-          </Pressable>
-
-          {/* Week Tab */}
-          <Pressable
-            accessibilityRole="tab"
-            accessibilityState={{ selected: activeTab === 'week' }}
-            onPress={() => setActiveTab('week')}
-            style={[
-              styles.dockTab,
-              activeTab === 'week' && { backgroundColor: c.accent },
-            ]}
-          >
-            <Ionicons
-              name={activeTab === 'week' ? 'calendar' : 'calendar-outline'}
-              size={19}
-              color={activeTab === 'week' ? c.accentText : c.textSecondary}
-            />
-            <Text
-              style={[
-                styles.dockLabel,
-                {
-                  color: activeTab === 'week' ? c.accentText : c.textSecondary,
-                  fontFamily: f.sansMedium,
-                },
-              ]}
-            >
-              Week
-            </Text>
+            <Ionicons name="mic-outline" size={24} color={c.accentText} />
           </Pressable>
         </View>
       </View>
@@ -218,7 +193,6 @@ const styles = StyleSheet.create({
   },
   toast: {
     position: 'absolute',
-    bottom: 108,
     alignSelf: 'center',
     paddingVertical: 10,
     paddingHorizontal: 18,
@@ -232,30 +206,36 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 20,
     right: 20,
-    bottom: Platform.OS === 'ios' ? 22 : 18,
     alignItems: 'center',
   },
-  dockPill: {
+  dockRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    width: '100%',
+    maxWidth: 420,
+  },
+  navPill: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    width: '100%',
-    maxWidth: 420,
     borderRadius: 999,
     borderWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    padding: 6,
+    gap: 4,
   },
-  dockTab: {
-    width: 66,
-    height: 54,
-    borderRadius: 999,
+  navTab: {
+    flex: 1,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 2,
+    height: 46,
+    borderRadius: 999,
+    gap: 6,
   },
-  dockLabel: {
-    fontSize: 11,
+  navLabel: {
+    fontSize: 13,
   },
   micOrb: {
     width: 58,
@@ -263,8 +243,7 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
-    marginVertical: -6,
-    shadowOpacity: 0.24,
+    shadowOpacity: 0.22,
     shadowRadius: 12,
     shadowOffset: { width: 0, height: 5 },
     elevation: 6,

@@ -143,4 +143,26 @@ describe('LocalNluExtractor (100% Offline Structured Extraction)', () => {
 
     expect(res.primaryCategory).toBe('decision');
   });
+
+  it('extracts natural spoken meeting/task with dotted "a.m." and filler "Uh," without truncating title', async () => {
+    const res = await extractor.extract({
+      text: 'I want to meet my neighbor, Uh, tomorrow, at 10:00 a.m. To discuss about the marketing strategies for tappedIt',
+      now: REF_NOW,
+      knownPeople: [],
+      knownProjects: [],
+      savedPlaces: [],
+    });
+
+    expect(['event', 'task', 'reminder']).toContain(res.primaryCategory);
+    expect(res.tasks.length).toBeGreaterThanOrEqual(1);
+    expect(res.reminders.length).toBeGreaterThanOrEqual(1);
+    expect(res.reminders[0]!.triggerType).toBe('time');
+    expect(res.reminders[0]!.triggerAt).not.toBeNull();
+    const parsedTime = new Date(res.reminders[0]!.triggerAt!);
+    expect(parsedTime.getHours()).toBe(10);
+    expect(parsedTime.getMinutes()).toBe(0);
+    // Title must NOT be cut off at "10:00 a" or include "Uh,"
+    expect(res.title).not.toMatch(/10:00 a$/i);
+    expect(res.title.toLowerCase()).not.toContain('uh,');
+  });
 });

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  KeyboardAvoidingView,
+  Keyboard,
   Modal,
   Platform,
   Pressable,
@@ -63,6 +63,22 @@ export function QuickCaptureOverlay() {
   const [mode, setMode] = useState<CaptureModality>(captureMode);
   const [textValue, setTextValue] = useState('');
   const [saving, setSaving] = useState(false);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, (e) => {
+      setKeyboardHeight(e.endCoordinates?.height ?? 0);
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      setKeyboardHeight(0);
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
 
   const [recState, setRecState] = useState<'idle' | 'recording' | 'paused'>('idle');
   const [micWarning, setMicWarning] = useState<string | null>(null);
@@ -467,12 +483,18 @@ export function QuickCaptureOverlay() {
     <Modal
       visible={captureOpen}
       transparent
+      statusBarTranslucent
       animationType="slide"
       onRequestClose={handleCancel}
     >
-      <KeyboardAvoidingView
-        style={[styles.backdrop, { backgroundColor: c.overlayBackdrop }]}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      <View
+        style={[
+          styles.backdrop,
+          {
+            backgroundColor: c.overlayBackdrop,
+            paddingBottom: keyboardHeight > 0 ? keyboardHeight + 16 : 28,
+          },
+        ]}
       >
         <Pressable style={StyleSheet.absoluteFill} onPress={handleCancel} />
 
@@ -716,7 +738,7 @@ export function QuickCaptureOverlay() {
             </View>
           )}
         </View>
-      </KeyboardAvoidingView>
+      </View>
     </Modal>
   );
 }

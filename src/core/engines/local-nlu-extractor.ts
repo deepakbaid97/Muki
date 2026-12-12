@@ -30,7 +30,7 @@ const NON_PERSON_CAPITALIZED = new Set([
   'September', 'October', 'November', 'December', 'Home', 'Office', 'Remind',
   'Buy', 'Call', 'Send', 'Finish', 'Check', 'We', 'My', 'The', 'This', 'That',
   'Tomorrow', 'Today', 'Next', 'Before', 'After', 'Project', 'Pro', 'Idea',
-  'Bookmark', 'Reading', 'Muki', 'AM', 'PM',
+  'Bookmark', 'Reading', 'Muki', 'AM', 'PM', 'Uh', 'Um', 'To', 'Discuss',
 ]);
 
 function pad2(n: number): string {
@@ -38,21 +38,34 @@ function pad2(n: number): string {
 }
 
 function formatDateYmd(date: Date): string {
-  return `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`;
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
 function addDays(base: Date, days: number): Date {
   const next = new Date(base.getTime());
-  next.setUTCDate(next.getUTCDate() + days);
+  next.setDate(next.getDate() + days);
   return next;
 }
 
+/**
+ * Normalizes real speech recognition artifacts (like "10:00 a.m.", "10 A.M", "Uh,")
+ * for clean NLU parsing without mutating the user's raw saved transcript.
+ */
+function normalizeSpeechForParsing(text: string): string {
+  return text
+    .replace(/\b(\d{1,2}(?::\d{2})?)\s*a\.?\s*m\.?(?=\s|[.,!?]|$)/gi, '$1 am')
+    .replace(/\b(\d{1,2}(?::\d{2})?)\s*p\.?\s*m\.?(?=\s|[.,!?]|$)/gi, '$1 pm')
+    .replace(/,?\s*\b(?:uh|um|umm|uhh|er)\b,?/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function parseTimeOfDay(text: string): { hour: number; minute: number } | null {
-  const m = text.match(/\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
+  const m = text.match(/\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)\b/i);
   if (m) {
     let hour = Number(m[1]);
     const minute = m[2] ? Number(m[2]) : 0;
-    const meridiem = m[3]!.toLowerCase();
+    const meridiem = m[3]!.replace(/\./g, '').toLowerCase();
     if (meridiem === 'pm' && hour < 12) hour += 12;
     if (meridiem === 'am' && hour === 12) hour = 0;
     if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
@@ -72,7 +85,8 @@ function parseTimeOfDay(text: string): { hour: number; minute: number } | null {
 
 interface ParsedTemporal {
   dueDate: string | null; // YYYY-MM-DD
-  triggerAt: string | null; // YYYY-MM-DDTHH:MM:00.000Z
+  triggerAt: string | null; // YYYY-MM-DDTHH:MM:00 (local wall-clock time!)
+  hasExplicitTime: boolean;
   recurrence: ReminderRecurrence;
   isAmbiguous: boolean;
   rawPhrase: string | null;
@@ -84,7 +98,11 @@ function parseTemporal(text: string, now: Date): ParsedTemporal {
 
   let recurrence: ReminderRecurrence = 'none';
   if (/\bevery\s+day\b|\bdaily\b/i.test(lower)) recurrence = 'daily';
-  else if (/\bevery\s+week\b|\bweekly\b|\bevery\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i.test(lower)) {
+  else if (
+    /\bevery\s+week\b|\bweekly\b|\bevery\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i.test(
+      lower
+    )
+  ) {
     recurrence = 'weekly';
   } else if (/\bevery\s+month\b|\bmonthly\b/i.test(lower)) recurrence = 'monthly';
 
@@ -98,12 +116,12 @@ function parseTemporal(text: string, now: Date): ParsedTemporal {
     targetDate = addDays(now, 1);
     rawPhrase = 'tomorrow';
   } else if (/\bnext\s+weekend\b/i.test(lower)) {
-    const dayOfWeek = now.getUTCDay();
+    const dayOfWeek = now.getDay();
     const daysUntilNextSat = ((6 - dayOfWeek + 7) % 7) + (dayOfWeek === 6 ? 7 : 0);
     targetDate = addDays(now, daysUntilNextSat === 0 ? 7 : daysUntilNextSat);
     rawPhrase = 'next weekend';
   } else if (/\bthis\s+weekend\b|\bweekend\b/i.test(lower)) {
-    const dayOfWeek = now.getUTCDay();
+    const dayOfWeek = now.getDay();
     const daysUntilSat = (6 - dayOfWeek + 7) % 7;
     targetDate = addDays(now, daysUntilSat);
     rawPhrase = 'weekend';
@@ -121,12 +139,9 @@ function parseTemporal(text: string, now: Date): ParsedTemporal {
       );
       if (weekdayMatch) {
         const targetDay = WEEKDAYS[weekdayMatch[1]!]!;
-        const currentDay = now.getUTCDay();
+        const currentDay = now.getDay();
         let diff = (targetDay - currentDay + 7) % 7;
         if (diff === 0) diff = 7;
-        if (weekdayMatch[0].includes('before') && diff > 1) {
-          // Deadline is the day itself (must be completed before/by that weekday)
-        }
         targetDate = addDays(now, diff);
         rawPhrase = weekdayMatch[0].trim();
       }
@@ -135,7 +150,7 @@ function parseTemporal(text: string, now: Date): ParsedTemporal {
 
   const isoMatch = text.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
   if (isoMatch) {
-    targetDate = new Date(`${isoMatch[1]}T09:00:00.000Z`);
+    targetDate = new Date(`${isoMatch[1]}T09:00:00`);
     rawPhrase = isoMatch[1]!;
   }
 
@@ -144,6 +159,7 @@ function parseTemporal(text: string, now: Date): ParsedTemporal {
     return {
       dueDate: null,
       triggerAt: null,
+      hasExplicitTime: false,
       recurrence,
       isAmbiguous: true,
       rawPhrase: ambiguousMatch[1] ?? 'soon',
@@ -160,10 +176,18 @@ function parseTemporal(text: string, now: Date): ParsedTemporal {
   if (dueDate) {
     const hour = time ? time.hour : 9;
     const minute = time ? time.minute : 0;
-    triggerAt = `${dueDate}T${pad2(hour)}:${pad2(minute)}:00.000Z`;
+    // Local wall-clock ISO timestamp so 10:00 AM always stays 10:00 AM in user's local timezone
+    triggerAt = `${dueDate}T${pad2(hour)}:${pad2(minute)}:00`;
   }
 
-  return { dueDate, triggerAt, recurrence, isAmbiguous: false, rawPhrase };
+  return {
+    dueDate,
+    triggerAt,
+    hasExplicitTime: time !== null,
+    recurrence,
+    isAmbiguous: false,
+    rawPhrase,
+  };
 }
 
 interface ParsedLocationTrigger {
@@ -194,9 +218,7 @@ function parseLocationTrigger(
 
   const matchedPlace =
     savedPlaces.find(
-      (p) =>
-        p.label.toLowerCase() === normalizedLabel ||
-        p.kind === normalizedLabel
+      (p) => p.label.toLowerCase() === normalizedLabel || p.kind === normalizedLabel
     ) ?? null;
 
   return {
@@ -217,7 +239,6 @@ function extractPeople(text: string, knownPeople: readonly string[]): string[] {
     }
   }
 
-  // Contextual person extraction patterns ("promised Rahul", "with Priya", "call Alex", "to Sarah")
   const pattern =
     /\b(?:promised|told|with|from|for|to|call|email|text|meet|meeting|ask|asked|discussed\s+with)\s+([A-Z][a-z]{2,20})(?:\s+([A-Z][a-z]{2,20}))?\b/g;
   let m: RegExpExecArray | null;
@@ -272,14 +293,27 @@ function toTitleCase(input: string): string {
 }
 
 function cleanActionTitle(raw: string): string {
-  const trimmed = raw
-    .replace(/^(?:remind\s+me\s+to|i\s+need\s+to|i\s+should|i\s+have\s+to|i\s+must|i\s+promised\s+[A-Z][a-z]+\s+(?:that\s+)?i\s+would|please)\s+/i, '')
-    .replace(/\s+(?:tomorrow|today|next\s+weekend|next\s+week|sometime\s+soon|when\s+i\s+(?:get|reach|arrive|leave).*|by\s+\w+|before\s+\w+|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\.?$/i, '')
-    .replace(/[.!?]+$/, '')
+  const normalized = normalizeSpeechForParsing(raw);
+  const trimmed = normalized
+    .replace(
+      /^(?:remind\s+me\s+to|i\s+want\s+to|i'd\s+like\s+to|i\s+would\s+like\s+to|i\s+plan\s+to|i'm\s+going\s+to|i\s+need\s+to|i\s+should|i\s+have\s+to|i\s+must|i\s+promised\s+[A-Z][a-z]+\s+(?:that\s+)?i\s+would|please)\s+/i,
+      ''
+    )
+    .replace(
+      /,?\s*(?:tomorrow|today|next\s+weekend|next\s+week|sometime\s+soon)\s*(?:,?\s*at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm))?/gi,
+      ''
+    )
+    .replace(/,?\s*at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/gi, '')
+    .replace(/\s+(?:when\s+i\s+(?:get|reach|arrive|leave).*|by\s+\w+|before\s+\w+)\.?$/i, '')
+    .replace(/\s*\.\s*(?=to\s+)/gi, ' ')
+    .replace(/\s*,\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/[.!?,]+$/, '')
     .trim();
 
   if (!trimmed) return 'Follow up';
-  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+  const capitalized = trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+  return capitalized.length > 76 ? `${capitalized.slice(0, 73)}...` : capitalized;
 }
 
 function inferPriority(text: string): TaskPriority {
@@ -293,7 +327,7 @@ function inferPriority(text: string): TaskPriority {
 function estimateDurationMinutes(title: string): number {
   const lower = title.toLowerCase();
   if (/\bcall|text|email|buy|pick\s+up|send\b/.test(lower)) return 20;
-  if (/\bresearch|review|draft|outline\b/.test(lower)) return 45;
+  if (/\bresearch|review|draft|outline|meet|talk|discuss\b/.test(lower)) return 45;
   if (/\bfinish|build|presentation|design|write|prepare\b/.test(lower)) return 60;
   return 30;
 }
@@ -309,7 +343,8 @@ export class LocalNluExtractor implements ExtractionProvider {
     knownProjects: readonly string[];
     savedPlaces: readonly SavedPlace[];
   }): Promise<ExtractionResult> {
-    const text = input.text.trim();
+    const rawText = input.text.trim();
+    const text = normalizeSpeechForParsing(rawText);
     const lower = text.toLowerCase();
     const sentences = text
       .split(/(?<=[.!?])\s+/)
@@ -327,13 +362,31 @@ export class LocalNluExtractor implements ExtractionProvider {
     const commitments: ExtractedCommitmentDraft[] = [];
     const secondaryCategories = new Set<MemoryCategory>();
 
-    const isCommitment = /\b(i\s+promised|promised\s+[a-z]+|i\s+committed|told\s+[a-z]+\s+i\s+would|owe\s+[a-z]+)\b/i.test(text);
-    const isIdea = /\b(thinking\s+about\s+creating|idea\b|what\s+if\s+we|concept\b|brainstorm|could\s+be\s+integrated|cool\s+present\s+idea|business\s+idea)\b/i.test(text);
-    const isDecision = /\b(decided\s+to|we\s+decided|decision:|i\s+decided|agreed\s+to\s+go\s+with|finalized\s+the\s+price)\b/i.test(text);
+    const isCommitment =
+      /\b(i\s+promised|promised\s+[a-z]+|i\s+committed|told\s+[a-z]+\s+i\s+would|owe\s+[a-z]+)\b/i.test(
+        text
+      );
+    const isIdea =
+      /\b(thinking\s+about\s+creating|idea\b|what\s+if\s+we|concept\b|brainstorm|could\s+be\s+integrated|cool\s+present\s+idea|business\s+idea)\b/i.test(
+        text
+      );
+    const isDecision =
+      /\b(decided\s+to|we\s+decided|decision:|i\s+decided|agreed\s+to\s+go\s+with|finalized\s+the\s+price)\b/i.test(
+        text
+      );
     const isReminderRequest = /\bremind\s+me\b/i.test(lower) || location !== null;
-    const isEvent = /\b(meeting\s+with|dinner\s+with|flight\s+to|appointment\s+at|conference\s+on)\b/i.test(lower);
-    const isFact = /\b(passport|wifi\s+password|serial\s+number|blood\s+type|license|born\s+on|address\s+is|code\s+is)\b/i.test(lower);
-    const isTaskStatement = /\b(i\s+need\s+to|i\s+should|i\s+have\s+to|i\s+must|todo:|buy\s+\w+|call\s+\w+|send\s+\w+|finish\s+\w+|pick\s+up)\b/i.test(lower);
+    const isEvent =
+      /\b(meet\s+(?:my|with|up\s+with|[a-z]+)|meeting\s+with|talk\s+to\s+(?:my|[a-z]+)|catch\s+up\s+with|dinner\s+with|lunch\s+with|flight\s+to|appointment\s+at|conference\s+on)\b/i.test(
+        lower
+      );
+    const isFact =
+      /\b(passport|wifi\s+password|serial\s+number|blood\s+type|license|born\s+on|address\s+is|code\s+is)\b/i.test(
+        lower
+      );
+    const isTaskStatement =
+      /\b(i\s+need\s+to|i\s+want\s+to|i'd\s+like\s+to|i\s+plan\s+to|i'm\s+going\s+to|i\s+should|i\s+have\s+to|i\s+must|todo:|buy\s+\w+|call\s+\w+|send\s+\w+|finish\s+\w+|pick\s+up|talk\s+to\s+\w+|meet\s+\w+|schedule\s+\w+|discuss\s+\w+)\b/i.test(
+        lower
+      );
 
     // Determine primary category cleanly
     let primaryCategory: MemoryCategory = 'note';
@@ -368,7 +421,7 @@ export class LocalNluExtractor implements ExtractionProvider {
       });
       tasks.push({
         title: personName ? `${commitmentAction} (${personName})` : commitmentAction,
-        description: text,
+        description: rawText,
         priority: 'high',
         dueDate: temporal.dueDate,
         estimatedMinutes: estimateDurationMinutes(commitmentAction),
@@ -411,7 +464,7 @@ export class LocalNluExtractor implements ExtractionProvider {
       if (!isCommitment) {
         tasks.push({
           title: actionTitle,
-          description: text,
+          description: rawText,
           priority: inferPriority(text),
           dueDate: temporal.dueDate,
           estimatedMinutes: estimateDurationMinutes(actionTitle),
@@ -422,7 +475,6 @@ export class LocalNluExtractor implements ExtractionProvider {
       secondaryCategories.add('reminder');
       secondaryCategories.add('task');
     } else if (/\bremind\s+me\b/i.test(lower)) {
-      // Time-based reminder extraction
       const actionTitle = cleanActionTitle(text);
       const needsClarification = temporal.isAmbiguous || temporal.triggerAt === null;
       const clarificationPrompt = needsClarification
@@ -453,7 +505,7 @@ export class LocalNluExtractor implements ExtractionProvider {
       if (!isCommitment) {
         tasks.push({
           title: actionTitle,
-          description: text,
+          description: rawText,
           priority: inferPriority(text),
           dueDate: temporal.dueDate,
           estimatedMinutes: estimateDurationMinutes(actionTitle),
@@ -464,21 +516,55 @@ export class LocalNluExtractor implements ExtractionProvider {
       secondaryCategories.add('reminder');
       secondaryCategories.add('task');
     } else if (!isCommitment) {
-      // Check individual sentences for follow-up tasks (e.g., "I should research the idea next weekend.")
-      for (const sentence of sentences) {
-        if (/\b(i\s+need\s+to|i\s+should|i\s+have\s+to|i\s+must|todo:)\b/i.test(sentence)) {
-          const sentTemporal = parseTemporal(sentence, input.now);
-          const actionTitle = cleanActionTitle(sentence);
-          tasks.push({
+      // Actionable event or task with explicit intent/time (e.g., "I want to meet my neighbor tomorrow at 10:00 a.m.")
+      if (isEvent || (isTaskStatement && !isIdea)) {
+        const actionTitle = cleanActionTitle(text);
+        tasks.push({
+          title: actionTitle,
+          description: rawText,
+          priority: inferPriority(text),
+          dueDate: temporal.dueDate,
+          estimatedMinutes: estimateDurationMinutes(actionTitle),
+          personName: people[0] ?? null,
+          projectName: projects[0] ?? null,
+        });
+        secondaryCategories.add('task');
+
+        // Create a scheduled reminder automatically ONLY when user stated a specific clock time (e.g. "at 10:00 a.m.")
+        if (temporal.hasExplicitTime && temporal.triggerAt) {
+          reminders.push({
             title: actionTitle,
-            description: sentence,
-            priority: inferPriority(sentence),
-            dueDate: sentTemporal.dueDate ?? temporal.dueDate,
-            estimatedMinutes: estimateDurationMinutes(actionTitle),
-            personName: people[0] ?? null,
-            projectName: projects[0] ?? null,
+            triggerType: 'time',
+            triggerAt: temporal.triggerAt,
+            recurrence: temporal.recurrence,
+            locationEvent: null,
+            placeLabel: null,
+            needsClarification: false,
+            clarificationPrompt: null,
           });
-          secondaryCategories.add('task');
+          secondaryCategories.add('reminder');
+        }
+      } else {
+        // Check individual follow-up sentences inside ideas/notes (e.g., "I should research the idea next weekend.")
+        for (const sentence of sentences) {
+          if (
+            /\b(i\s+need\s+to|i\s+want\s+to|i\s+should|i\s+have\s+to|i\s+must|todo:)\b/i.test(
+              sentence
+            )
+          ) {
+            const sentTemporal = parseTemporal(sentence, input.now);
+            const actionTitle = cleanActionTitle(sentence);
+            tasks.push({
+              title: actionTitle,
+              description: sentence,
+              priority: inferPriority(sentence),
+              dueDate: sentTemporal.dueDate ?? temporal.dueDate,
+              estimatedMinutes: estimateDurationMinutes(actionTitle),
+              personName: people[0] ?? null,
+              projectName: projects[0] ?? null,
+            });
+            secondaryCategories.add('task');
+          }
         }
       }
     }
@@ -520,7 +606,10 @@ export class LocalNluExtractor implements ExtractionProvider {
     if (category === 'commitment' && people[0] && tasks[0]) {
       return tasks[0].title.slice(0, 80);
     }
-    if (tasks[0] && (category === 'task' || category === 'reminder')) {
+    if (
+      tasks[0] &&
+      (category === 'task' || category === 'reminder' || category === 'event')
+    ) {
       return tasks[0].title.slice(0, 80);
     }
     const firstSentence = text.split(/[.!?]/)[0]?.trim() ?? text;

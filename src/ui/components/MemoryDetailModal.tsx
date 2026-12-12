@@ -13,6 +13,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { AudioPlayer, createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import * as Haptics from 'expo-haptics';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   AudioAsset,
   MEMORY_CATEGORIES,
@@ -43,6 +44,7 @@ export function MemoryDetailModal() {
     showToast,
   } = useMuki();
 
+  const insets = useSafeAreaInsets();
   const [memory, setMemory] = useState<Memory | null>(null);
   const [audio, setAudio] = useState<AudioAsset | null>(null);
   const [relations, setRelations] = useState<readonly MemoryRelation[]>([]);
@@ -249,7 +251,15 @@ export function MemoryDetailModal() {
       presentationStyle="pageSheet"
       onRequestClose={closeMemoryDetail}
     >
-      <View style={[styles.screen, { backgroundColor: c.bg }]}>
+      <View
+        style={[
+          styles.screen,
+          {
+            backgroundColor: c.bg,
+            paddingTop: Math.max(insets.top + 8, Platform.OS === 'android' ? 44 : 16),
+          },
+        ]}
+      >
         {/* Minimal Editorial Top Bar: Back | Category Pill | Overflow ... */}
         <View style={styles.topBar}>
           <Pressable
@@ -659,7 +669,7 @@ const styles = StyleSheet.create({
   },
   overflowMenu: {
     position: 'absolute',
-    top: 62,
+    top: 96,
     right: 20,
     borderRadius: 16,
     borderWidth: 1,
