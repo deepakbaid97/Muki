@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  ActivityIndicator,
   Modal,
   Platform,
   Pressable,
@@ -16,7 +17,14 @@ import {
   isOnDeviceSpeechAvailable,
   supportsStrictOfflineSpeech,
 } from '../../adapters/native/on-device-speech';
-import { PrivacySettings } from '../../core/domain/types';
+import {
+  WHISPER_MODELS,
+  deleteWhisperModel,
+  downloadWhisperModel,
+  isWhisperModelDownloaded,
+  isWhisperNativeAvailable,
+} from '../../adapters/native/whisper-on-device';
+import { PrivacySettings, WhisperModelId } from '../../core/domain/types';
 import { useMuki } from '../context/MukiContext';
 
 export function PrivacySettingsModal() {
@@ -36,6 +44,9 @@ export function PrivacySettingsModal() {
   const [placeLabel, setPlaceLabel] = useState('Home');
   const [placeAddress, setPlaceAddress] = useState('');
   const [sttUrlDraft, setSttUrlDraft] = useState(privacySettings.localSttUrl);
+  const [downloadingModel, setDownloadingModel] = useState<WhisperModelId | null>(null);
+  const [whisperStatusMsg, setWhisperStatusMsg] = useState<string | null>(null);
+  const [, setModelRefreshTick] = useState(0);
 
   if (!settingsOpen) return null;
 
@@ -184,34 +195,176 @@ export function PrivacySettingsModal() {
               </View>
             </View>
 
-            {/* On-Device Speech Recognition Status (Standalone Pixel/iOS) */}
+            {/* On-Device Speech Recognition & Toggleable Whisper */}
             <View style={[styles.card, { backgroundColor: c.bg, borderColor: c.border }]}>
               <Text style={[styles.cardTitle, { color: c.textPrimary }]}>
-                On-Device Voice Transcription
+                Voice Transcription Engine (100% Free & Offline)
               </Text>
-              <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
-                {isOnDeviceSpeechAvailable()
-                  ? supportsStrictOfflineSpeech()
-                    ? 'Active directly on your phone (100% offline — works in Airplane Mode, zero PC needed).'
-                    : 'Phone speech recognition active. Download the offline English pack below for Airplane Mode.'
-                  : 'Running in Expo Go / Web mode. Install the standalone Pixel APK to enable built-in on-phone offline voice transcription.'}
-              </Text>
-              {isOnDeviceSpeechAvailable() && Platform.OS === 'android' && (
-                <Pressable
-                  onPress={async () => {
-                    const res = await downloadOfflineSpeechPack('en-US');
-                    showToast(res.message);
-                  }}
-                  style={[
-                    styles.pillBtn,
-                    { backgroundColor: c.accentSoft, borderColor: c.border, alignSelf: 'flex-start' },
-                  ]}
-                >
-                  <Ionicons name="cloud-download-outline" size={14} color={c.accent} />
-                  <Text style={[styles.pillText, { color: c.accent }]}>
-                    Verify / Download Offline English Pack
+              <View style={styles.rowGap}>
+                {(
+                  [
+                    { id: 'device-builtin', label: 'Phone Built-in' },
+                    { id: 'whisper-on-device', label: 'On-Device Whisper' },
+                  ] as const
+                ).map((opt) => {
+                  const active = (privacySettings.voiceEngine ?? 'device-builtin') === opt.id;
+                  return (
+                    <Pressable
+                      key={opt.id}
+                      onPress={() => update({ voiceEngine: opt.id })}
+                      style={[
+                        styles.pillBtn,
+                        {
+                          backgroundColor: active ? c.accent : c.surface,
+                          borderColor: active ? c.accent : c.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.pillText,
+                          {
+                            color: active ? c.accentText : c.textSecondary,
+                            textTransform: 'none',
+                          },
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              {(privacySettings.voiceEngine ?? 'device-builtin') === 'whisper-on-device' ? (
+                <View style={{ gap: 8, marginTop: 4 }}>
+                  <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
+                    {isWhisperNativeAvailable()
+                      ? 'Runs OpenAI Whisper locally on your Pixel chip (zero cloud). Download one model once:'
+                      : 'On-device Whisper is active in standalone Pixel/iOS builds.'}
                   </Text>
-                </Pressable>
+
+                  {WHISPER_MODELS.map((model) => {
+                    const downloaded = isWhisperModelDownloaded(model.id);
+                    const selected = (privacySettings.whisperModelId ?? 'base') === model.id;
+                    const busy = downloadingModel === model.id;
+                    return (
+                      <View
+                        key={model.id}
+                        style={[
+                          styles.modelRow,
+                          {
+                            backgroundColor: c.surface,
+                            borderColor: selected ? c.accent : c.border,
+                          },
+                        ]}
+                      >
+                        <Pressable
+                          style={{ flex: 1 }}
+                          onPress={() => update({ whisperModelId: model.id })}
+                        >
+                          <Text style={[styles.cardTitle, { color: c.textPrimary }]}>
+                            {model.label} · {model.sizeLabel}
+                          </Text>
+                          <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
+                            {model.description}
+                          </Text>
+                        </Pressable>
+
+                        {downloaded ? (
+                          <View style={styles.rowGap}>
+                            <Pressable
+                              onPress={() => update({ whisperModelId: model.id })}
+                              style={[
+                                styles.miniPill,
+                                { backgroundColor: selected ? c.successSoft : c.surfaceElevated },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.miniPillText,
+                                  { color: selected ? c.success : c.textSecondary },
+                                ]}
+                              >
+                                {selected ? 'Active ✓' : 'Use'}
+                              </Text>
+                            </Pressable>
+                            <Pressable
+                              onPress={async () => {
+                                await deleteWhisperModel(model.id);
+                                setModelRefreshTick((t) => t + 1);
+                                setWhisperStatusMsg(`${model.label} removed.`);
+                              }}
+                              hitSlop={6}
+                            >
+                              <Ionicons name="trash-outline" size={16} color={c.danger} />
+                            </Pressable>
+                          </View>
+                        ) : (
+                          <Pressable
+                            disabled={downloadingModel !== null}
+                            onPress={async () => {
+                              setDownloadingModel(model.id);
+                              setWhisperStatusMsg(`Downloading ${model.label} (${model.sizeLabel})…`);
+                              const res = await downloadWhisperModel(model.id);
+                              setDownloadingModel(null);
+                              setModelRefreshTick((t) => t + 1);
+                              setWhisperStatusMsg(res.message);
+                              if (res.ok) {
+                                await update({
+                                  voiceEngine: 'whisper-on-device',
+                                  whisperModelId: model.id,
+                                });
+                              }
+                            }}
+                            style={[styles.miniPill, { backgroundColor: c.accentSoft }]}
+                          >
+                            {busy ? (
+                              <ActivityIndicator size="small" color={c.accent} />
+                            ) : (
+                              <Text style={[styles.miniPillText, { color: c.accent }]}>
+                                Download
+                              </Text>
+                            )}
+                          </Pressable>
+                        )}
+                      </View>
+                    );
+                  })}
+
+                  {whisperStatusMsg && (
+                    <Text style={[styles.bodySmall, { color: c.accent, fontWeight: '600' }]}>
+                      {whisperStatusMsg}
+                    </Text>
+                  )}
+                </View>
+              ) : (
+                <View style={{ gap: 8, marginTop: 4 }}>
+                  <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
+                    {isOnDeviceSpeechAvailable()
+                      ? supportsStrictOfflineSpeech()
+                        ? 'Instant live dictation on your phone (0 MB download, Airplane Mode ready).'
+                        : 'Phone speech recognition active. Download the offline English pack for Airplane Mode.'
+                      : 'Running in Expo Go / Web mode.'}
+                  </Text>
+                  {isOnDeviceSpeechAvailable() && Platform.OS === 'android' && (
+                    <Pressable
+                      onPress={async () => {
+                        const res = await downloadOfflineSpeechPack('en-US');
+                        showToast(res.message);
+                      }}
+                      style={[
+                        styles.pillBtn,
+                        { backgroundColor: c.accentSoft, borderColor: c.border, alignSelf: 'flex-start' },
+                      ]}
+                    >
+                      <Ionicons name="cloud-download-outline" size={14} color={c.accent} />
+                      <Text style={[styles.pillText, { color: c.accent, textTransform: 'none' }]}>
+                        Verify / Download Offline English Pack
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
               )}
             </View>
 
@@ -469,5 +622,22 @@ const styles = StyleSheet.create({
     padding: 10,
     fontSize: 11,
     fontFamily: Platform.OS === 'web' ? 'monospace' : undefined,
+  },
+  modelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+  },
+  miniPill: {
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+  },
+  miniPillText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
 });

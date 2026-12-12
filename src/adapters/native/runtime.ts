@@ -8,6 +8,7 @@ import { OfflineTranscriptionProvider } from '../ai/provider-registry';
 import { createPlatformAudioVault } from './audio-vault';
 import { createPlatformRepository } from './create-repository';
 import { transcribeAudioFileOnDevice } from './on-device-speech';
+import { transcribeAudioWithOnDeviceWhisper } from './whisper-on-device';
 import {
   InMemoryGeofenceAdapter,
   InMemoryNotificationAdapter,
@@ -80,6 +81,14 @@ export function createMukiRuntime(): MukiService {
       : new ExpoNotificationAdapter();
   const geofences = new InMemoryGeofenceAdapter();
   const transcriptionProvider = new OfflineTranscriptionProvider({
+    getVoiceEngine: async () => {
+      const settings = await repo.getPrivacySettings();
+      return settings.voiceEngine ?? 'device-builtin';
+    },
+    onDeviceWhisperTranscribe: async (uri: string) => {
+      const settings = await repo.getPrivacySettings();
+      return transcribeAudioWithOnDeviceWhisper(uri, settings.whisperModelId ?? 'base');
+    },
     onDeviceTranscribeFile: transcribeAudioFileOnDevice,
     getLocalSttUrl: async () => {
       const settings = await repo.getPrivacySettings();

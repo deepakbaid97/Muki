@@ -1,0 +1,201 @@
+import { Directory, File, Paths } from 'expo-file-system';
+import { Platform } from 'react-native';
+import { WhisperModelId } from '../../core/domain/types';
+
+export interface WhisperModelSpec {
+  readonly id: WhisperModelId;
+  readonly label: string;
+  readonly sizeLabel: string;
+  readonly description: string;
+  readonly filename: string;
+  readonly language: string;
+  readonly url: string;
+}
+
+/**
+ * Official open-source quantized GGML models from ggerganov/whisper.cpp (MIT license, 100% free).
+ * Quantized q5_1 cuts download size & RAM ~60% with near-identical accuracy on mobile ARM64.
+ */
+export const WHISPER_MODELS: readonly WhisperModelSpec[] = [
+  {
+    id: 'tiny.en',
+    label: 'Tiny (English)',
+    sizeLabel: '32 MB',
+    description: 'Fastest download & transcription for English notes.',
+    filename: 'ggml-tiny.en-q5_1.bin',
+    language: 'en',
+    url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en-q5_1.bin',
+  },
+  {
+    id: 'base',
+    label: 'Base (Multilingual · Recommended)',
+    sizeLabel: '60 MB',
+    description: 'Great balance for accents, proper nouns, and English/Hinglish.',
+    filename: 'ggml-base-q5_1.bin',
+    language: 'auto',
+    url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin',
+  },
+  {
+    id: 'small',
+    label: 'Small (High Accuracy)',
+    sizeLabel: '190 MB',
+    description: 'Best accuracy in noisy places & mixed languages; slower on CPU.',
+    filename: 'ggml-small-q5_1.bin',
+    language: 'auto',
+    url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin',
+  },
+];
+
+export function getWhisperModelSpec(id: WhisperModelId): WhisperModelSpec {
+  return WHISPER_MODELS.find((m) => m.id === id) ?? WHISPER_MODELS[1]!;
+}
+
+function getModelsDir(): Directory {
+  const dir = new Directory(Paths.document, 'muki_whisper_models');
+  if (!dir.exists) {
+    dir.create({ idempotent: true, intermediates: true });
+  }
+  return dir;
+}
+
+function getModelFile(id: WhisperModelId): File {
+  const spec = getWhisperModelSpec(id);
+  return new File(getModelsDir(), spec.filename);
+}
+
+interface WhisperContextLike {
+  transcribe(
+    filePath: string,
+    options?: { language?: string; maxThreads?: number; temperature?: number }
+  ): { promise: Promise<{ result?: string }> };
+  release(): Promise<void>;
+}
+
+interface WhisperRnModuleLike {
+  initWhisper(options: { filePath: string }): Promise<WhisperContextLike>;
+}
+
+function loadWhisperRn(): WhisperRnModuleLike | null {
+  if (Platform.OS === 'web') return null;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('whisper.rn') as Partial<WhisperRnModuleLike>;
+    if (!mod || typeof mod.initWhisper !== 'function') return null;
+    return mod as WhisperRnModuleLike;
+  } catch {
+    return null;
+  }
+}
+
+export function isWhisperNativeAvailable(): boolean {
+  return loadWhisperRn() !== null;
+}
+
+export function isWhisperModelDownloaded(id: WhisperModelId): boolean {
+  try {
+    const f = getModelFile(id);
+    return f.exists && (f.size ?? 0) > 1_000_000;
+  } catch {
+    return false;
+  }
+}
+
+export async function downloadWhisperModel(
+  id: WhisperModelId
+): Promise<{ ok: boolean; message: string }> {
+  const spec = getWhisperModelSpec(id);
+  try {
+    const dir = getModelsDir();
+    const target = new File(dir, spec.filename);
+    if (target.exists && (target.size ?? 0) > 1_000_000) {
+      return { ok: true, message: `${spec.label} is already ready offline.` };
+    }
+    if (target.exists) {
+      target.delete();
+    }
+    await File.downloadFileAsync(spec.url, target, { idempotent: true });
+    if (!target.exists || (target.size ?? 0) < 1_000_000) {
+      if (target.exists) target.delete();
+      return { ok: false, message: 'Download was incomplete. Please check Wi-Fi and try again.' };
+    }
+    return { ok: true, message: `${spec.label} downloaded (${spec.sizeLabel}). Ready offline!` };
+  } catch (err) {
+    return {
+      ok: false,
+      message:
+        err instanceof Error
+          ? `Download failed: ${err.message}`
+          : 'Could not download Whisper model.',
+    };
+  }
+}
+
+export async function deleteWhisperModel(id: WhisperModelId): Promise<void> {
+  try {
+    if (cachedModelId === id && cachedContext) {
+      await cachedContext.release().catch(() => {});
+      cachedContext = null;
+      cachedModelId = null;
+    }
+    const f = getModelFile(id);
+    if (f.exists) f.delete();
+  } catch {
+    // ignore
+  }
+}
+
+let cachedContext: WhisperContextLike | null = null;
+let cachedModelId: WhisperModelId | null = null;
+
+function cleanWhisperTranscript(raw: string): string {
+  return raw
+    .replace(/\[(?:BLANK_AUDIO|MUSIC|NOISE|SILENCE|INAUDIBLE)\]/gi, '')
+    .replace(/\((?:silence|background noise|music)\)/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export async function transcribeAudioWithOnDeviceWhisper(
+  wavUri: string,
+  modelId: WhisperModelId
+): Promise<{ transcript: string; confidence: number } | null> {
+  if (!wavUri || !wavUri.toLowerCase().endsWith('.wav')) {
+    return null;
+  }
+  const whisper = loadWhisperRn();
+  if (!whisper) return null;
+  if (!isWhisperModelDownloaded(modelId)) return null;
+
+  try {
+    const spec = getWhisperModelSpec(modelId);
+    const modelFile = getModelFile(modelId);
+
+    if (!cachedContext || cachedModelId !== modelId) {
+      if (cachedContext) {
+        await cachedContext.release().catch(() => {});
+        cachedContext = null;
+      }
+      cachedContext = await whisper.initWhisper({
+        filePath: modelFile.uri,
+      });
+      cachedModelId = modelId;
+    }
+
+    const { promise } = cachedContext.transcribe(wavUri, {
+      language: spec.language,
+      maxThreads: 4,
+      temperature: 0.0,
+    });
+
+    const result = await promise;
+    const cleaned = cleanWhisperTranscript(result.result ?? '');
+    if (!cleaned) return null;
+
+    return {
+      transcript: cleaned,
+      confidence: 0.95,
+    };
+  } catch {
+    return null;
+  }
+}

@@ -4,6 +4,7 @@ import {
   ExtractionResult,
   PrivacySettings,
   SavedPlace,
+  VoiceEngineMode,
 } from '../../core/domain/types';
 import { LocalNluExtractor } from '../../core/engines/local-nlu-extractor';
 import {
@@ -26,6 +27,10 @@ export class OfflineTranscriptionProvider implements TranscriptionProvider {
 
   constructor(
     private readonly options?: {
+      getVoiceEngine?: () => Promise<VoiceEngineMode>;
+      onDeviceWhisperTranscribe?: (
+        uri: string
+      ) => Promise<{ transcript: string; confidence: number } | null>;
       onDeviceTranscribeFile?: (
         uri: string
       ) => Promise<{ transcript: string; confidence: number } | null>;
@@ -39,6 +44,26 @@ export class OfflineTranscriptionProvider implements TranscriptionProvider {
   }
 
   async transcribe(asset: AudioAsset, hintText?: string): Promise<TranscriptionOutput> {
+    const voiceEngine = (await this.options?.getVoiceEngine?.()) ?? 'device-builtin';
+
+    // When user explicitly toggled On-Device Whisper, run Whisper on the saved WAV first
+    // so they get cleaner punctuation, accents, and Hinglish accuracy over raw live preview!
+    if (
+      voiceEngine === 'whisper-on-device' &&
+      this.options?.onDeviceWhisperTranscribe &&
+      asset.uri &&
+      !asset.uri.startsWith('local://')
+    ) {
+      const whisperResult = await this.options.onDeviceWhisperTranscribe(asset.uri);
+      if (whisperResult && whisperResult.transcript.trim().length > 0) {
+        return {
+          transcript: whisperResult.transcript.trim(),
+          origin: 'local-model',
+          confidence: whisperResult.confidence,
+        };
+      }
+    }
+
     const cleaned = hintText?.trim();
     if (cleaned && cleaned.length > 0) {
       return {

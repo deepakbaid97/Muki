@@ -51,9 +51,12 @@ export function QuickCaptureOverlay() {
     closeCapture,
     service,
     theme,
+    privacySettings,
     refreshAll,
     showToast,
   } = useMuki();
+
+  const isWhisperActive = privacySettings.voiceEngine === 'whisper-on-device';
 
   const nativeRecorder = useAudioRecorder({
     ...RecordingPresets.HIGH_QUALITY,
@@ -545,7 +548,11 @@ export function QuickCaptureOverlay() {
                         { color: c.success, fontFamily: f.sansSemiBold },
                       ]}
                     >
-                      {onDeviceLiveActive && supportsStrictOfflineSpeech() ? 'Offline' : 'Local'}
+                      {isWhisperActive
+                        ? 'Whisper'
+                        : onDeviceLiveActive && supportsStrictOfflineSpeech()
+                          ? 'Offline'
+                          : 'Local'}
                     </Text>
                   </View>
                 </View>
@@ -645,7 +652,7 @@ export function QuickCaptureOverlay() {
                       { color: c.accentText, fontFamily: f.sansSemiBold },
                     ]}
                   >
-                    {saving ? 'Saving' : 'Save'}
+                    {saving ? (isWhisperActive ? 'Whisper…' : 'Saving') : 'Save'}
                   </Text>
                 </Pressable>
               </View>
@@ -731,7 +738,7 @@ export function QuickCaptureOverlay() {
                       },
                     ]}
                   >
-                    {saving ? 'Saving' : 'Save'}
+                    {saving ? (isWhisperActive ? 'Whisper…' : 'Saving') : 'Save'}
                   </Text>
                 </Pressable>
               </View>
