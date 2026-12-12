@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -24,8 +25,9 @@ import {
 } from '../../adapters/native/on-device-speech';
 import { CaptureModality } from '../../core/domain/types';
 import { useMuki } from '../context/MukiContext';
+import { CARD_SHADOW } from '../theme/tokens';
 
-const BAR_COUNT = 24;
+const BAR_COUNT = 19;
 
 function formatDuration(ms: number): string {
   const totalSec = Math.floor(ms / 1000);
@@ -36,10 +38,10 @@ function formatDuration(ms: number): string {
 
 function normalizeMetering(db: number | undefined): number {
   if (typeof db !== 'number' || Number.isNaN(db)) {
-    return 0.18 + Math.random() * 0.45;
+    return 0.22 + Math.random() * 0.55;
   }
   const clamped = Math.max(-60, Math.min(0, db));
-  return Number((0.14 + ((clamped + 60) / 60) * 0.82).toFixed(2));
+  return Number((0.14 + ((clamped + 60) / 60) * 0.84).toFixed(2));
 }
 
 export function QuickCaptureOverlay() {
@@ -62,14 +64,17 @@ export function QuickCaptureOverlay() {
   const [textValue, setTextValue] = useState('');
   const [saving, setSaving] = useState(false);
 
-  // Voice recording state
   const [recState, setRecState] = useState<'idle' | 'recording' | 'paused'>('idle');
   const [micWarning, setMicWarning] = useState<string | null>(null);
   const [onDeviceLiveActive, setOnDeviceLiveActive] = useState(false);
   const [durationMs, setDurationMs] = useState(0);
-  const [bars, setBars] = useState<number[]>(() => Array(BAR_COUNT).fill(0.18));
+  const [bars, setBars] = useState<number[]>(() =>
+    Array.from({ length: BAR_COUNT }, (_, i) => {
+      const dist = Math.abs(i - Math.floor(BAR_COUNT / 2)) / (BAR_COUNT / 2);
+      return Number((0.2 + (1 - dist) * 0.45).toFixed(2));
+    })
+  );
   const [liveTranscript, setLiveTranscript] = useState('');
-  const [queueOfflineOnly, setQueueOfflineOnly] = useState(false);
 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const samplesRef = useRef<number[]>([]);
@@ -81,58 +86,61 @@ export function QuickCaptureOverlay() {
   const onDeviceAudioUriRef = useRef<string | null>(null);
   const committedTranscriptRef = useRef<string>('');
   const liveTranscriptRef = useRef<string>('');
-  const latestVolumeRef = useRef<number>(0.24);
+  const latestVolumeRef = useRef<number>(0.3);
 
   const setCombinedTranscript = useCallback((text: string) => {
     liveTranscriptRef.current = text;
     setLiveTranscript(text);
   }, []);
 
-  const stopMediaHardware = useCallback(async (abortSpeech: boolean = false) => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-
-    if (onDeviceSpeechHandleRef.current) {
-      const handle = onDeviceSpeechHandleRef.current;
-      onDeviceSpeechHandleRef.current = null;
-      if (abortSpeech) handle.abort();
-      else handle.stop();
-    }
-
-    if (Platform.OS !== 'web' && nativeAudioActiveRef.current) {
-      nativeAudioActiveRef.current = false;
-      try {
-        await nativeRecorder.stop();
-      } catch {
-        // ignore if already stopped
+  const stopMediaHardware = useCallback(
+    async (abortSpeech: boolean = false) => {
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
       }
+
+      if (onDeviceSpeechHandleRef.current) {
+        const handle = onDeviceSpeechHandleRef.current;
+        onDeviceSpeechHandleRef.current = null;
+        if (abortSpeech) handle.abort();
+        else handle.stop();
+      }
+
+      if (Platform.OS !== 'web' && nativeAudioActiveRef.current) {
+        nativeAudioActiveRef.current = false;
+        try {
+          await nativeRecorder.stop();
+        } catch {
+          // ignore
+        }
+        try {
+          await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
       try {
-        await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+        if (speechRecRef.current) {
+          speechRecRef.current.stop();
+          speechRecRef.current = null;
+        }
       } catch {
         // ignore
       }
-      return;
-    }
-
-    try {
-      if (speechRecRef.current) {
-        speechRecRef.current.stop();
-        speechRecRef.current = null;
+      try {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+          mediaRecorderRef.current.stop();
+          mediaRecorderRef.current.stream?.getTracks?.().forEach((t: any) => t.stop());
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
-    }
-    try {
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        mediaRecorderRef.current.stop();
-        mediaRecorderRef.current.stream?.getTracks?.().forEach((t: any) => t.stop());
-      }
-    } catch {
-      // ignore
-    }
-  }, [nativeRecorder]);
+    },
+    [nativeRecorder]
+  );
 
   const startWaveformLoop = useCallback(() => {
     if (timerRef.current) clearInterval(timerRef.current);
@@ -144,13 +152,12 @@ export function QuickCaptureOverlay() {
           const st = nativeRecorder.getStatus();
           level = normalizeMetering(st.metering);
         } catch {
-          level = 0.2 + Math.random() * 0.5;
+          level = 0.22 + Math.random() * 0.55;
         }
       } else if (!onDeviceSpeechHandleRef.current) {
-        level = 0.16 + Math.random() * 0.72;
+        level = 0.18 + Math.random() * 0.72;
       } else {
-        // Decay slightly when quiet so waveform breathes smoothly
-        latestVolumeRef.current = Math.max(0.16, latestVolumeRef.current * 0.88);
+        latestVolumeRef.current = Math.max(0.18, latestVolumeRef.current * 0.88);
       }
       samplesRef.current.push(Number(level.toFixed(2)));
       if (samplesRef.current.length > 64) samplesRef.current.shift();
@@ -212,47 +219,34 @@ export function QuickCaptureOverlay() {
     setCombinedTranscript('');
     samplesRef.current = [];
     mediaChunksRef.current = [];
-    setBars(Array(BAR_COUNT).fill(0.2));
 
     if (Platform.OS !== 'web') {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-
-      // Preferred on standalone Pixel / iOS builds: simultaneous live on-device STT + audio file capture!
       const startedOnDevice = await launchOnDeviceSpeechSession();
       if (startedOnDevice) {
         startWaveformLoop();
         return;
       }
 
-      // Fallback for Expo Go (where native speech module isn't bundled): direct expo-audio recording
       try {
         const perm = await requestRecordingPermissionsAsync();
         if (!perm.granted) {
-          setMicWarning('Microphone permission denied — you can still type your note below.');
+          setMicWarning('Mic permission needed — tap the keyboard icon to type instead.');
           setRecState('paused');
           return;
         }
-        await setAudioModeAsync({
-          allowsRecording: true,
-          playsInSilentMode: true,
-        });
+        await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
         await nativeRecorder.prepareToRecordAsync();
         nativeRecorder.record();
         nativeAudioActiveRef.current = true;
       } catch (err) {
-        setMicWarning(
-          err instanceof Error
-            ? `Mic unavailable (${err.message}). You can still type below.`
-            : 'Mic unavailable on this device.'
-        );
+        setMicWarning(err instanceof Error ? err.message : 'Mic unavailable.');
       }
       startWaveformLoop();
       return;
     }
 
     startWaveformLoop();
-
-    // Web microphone capture (strictly initiated only on explicit user voice capture)
     if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -265,10 +259,9 @@ export function QuickCaptureOverlay() {
           mr.start();
         }
       } catch {
-        setMicWarning('Browser mic unavailable — type below or enable mic access.');
+        // graceful fallback
       }
     }
-
     const win = globalThis as any;
     const SpeechRecognitionCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (SpeechRecognitionCtor) {
@@ -287,7 +280,7 @@ export function QuickCaptureOverlay() {
         sr.start();
         speechRecRef.current = sr;
       } catch {
-        // Offline / unsupported browser speech API is fine
+        // ignore
       }
     }
   }, [launchOnDeviceSpeechSession, nativeRecorder, setCombinedTranscript, startWaveformLoop]);
@@ -296,7 +289,6 @@ export function QuickCaptureOverlay() {
     if (captureOpen) {
       setMode(captureMode);
       setTextValue('');
-      setQueueOfflineOnly(false);
       if (captureMode === 'voice') {
         startVoiceRecording();
       } else {
@@ -384,18 +376,11 @@ export function QuickCaptureOverlay() {
       if (Platform.OS !== 'web') {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       }
-      const extras: string[] = [];
-      if (outcome.tasks.length > 0) extras.push(`${outcome.tasks.length} task`);
-      if (outcome.reminders.length > 0) extras.push(`${outcome.reminders.length} reminder`);
-      showToast(
-        extras.length > 0
-          ? `Saved locally · extracted ${extras.join(' & ')}`
-          : `Saved as ${outcome.memory.category} · On-device`
-      );
+      showToast(`Saved · ${outcome.memory.category}`);
       setTextValue('');
       closeCapture();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Could not save capture');
+      showToast(err instanceof Error ? err.message : 'Could not save');
     } finally {
       setSaving(false);
     }
@@ -419,7 +404,6 @@ export function QuickCaptureOverlay() {
           onDeviceSpeechHandleRef.current.stop();
           onDeviceSpeechHandleRef.current = null;
         }
-        // Allow native audioend / final result events up to 450ms to flush cleanly
         await new Promise((r) => setTimeout(r, 450));
         if (onDeviceAudioUriRef.current) {
           audioUri = onDeviceAudioUriRef.current;
@@ -429,11 +413,9 @@ export function QuickCaptureOverlay() {
         nativeAudioActiveRef.current = false;
         try {
           await nativeRecorder.stop();
-          if (nativeRecorder.uri) {
-            audioUri = nativeRecorder.uri;
-          }
+          if (nativeRecorder.uri) audioUri = nativeRecorder.uri;
         } catch {
-          // keep fallback URI if emulator mic threw on stop
+          // fallback URI
         }
         try {
           await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
@@ -456,25 +438,18 @@ export function QuickCaptureOverlay() {
         durationMs: Math.max(1000, durationMs),
         sizeBytes,
         waveformSamples: samplesRef.current.length > 0 ? samplesRef.current : bars,
-        liveTranscriptHint: queueOfflineOnly ? undefined : finalTranscript || undefined,
+        liveTranscriptHint: finalTranscript || undefined,
       });
 
       await refreshAll();
       if (Platform.OS !== 'web') {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       }
-      if (outcome.memory.processingStatus === 'failed') {
-        showToast('Audio saved safely · Open in Inbox to transcribe');
-      } else {
-        const extras: string[] = [];
-        if (outcome.tasks.length > 0) extras.push(`${outcome.tasks.length} task`);
-        if (outcome.reminders.length > 0) extras.push(`${outcome.reminders.length} reminder`);
-        showToast(
-          extras.length > 0
-            ? `Voice saved · extracted ${extras.join(' & ')}`
-            : `Voice saved · ${outcome.memory.category}`
-        );
-      }
+      showToast(
+        outcome.memory.processingStatus === 'failed'
+          ? 'Audio saved · ready to process'
+          : `Saved · ${outcome.memory.category}`
+      );
       setRecState('idle');
       setCombinedTranscript('');
       closeCapture();
@@ -486,255 +461,262 @@ export function QuickCaptureOverlay() {
   };
 
   const c = theme.colors;
+  const f = theme.fonts;
 
   return (
     <Modal
       visible={captureOpen}
       transparent
-      animationType="fade"
+      animationType="slide"
       onRequestClose={handleCancel}
     >
-      <View style={[styles.backdrop, { backgroundColor: c.overlayBackdrop }]}>
+      <KeyboardAvoidingView
+        style={[styles.backdrop, { backgroundColor: c.overlayBackdrop }]}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
         <Pressable style={StyleSheet.absoluteFill} onPress={handleCancel} />
+
         <View
           style={[
             styles.sheet,
-            {
-              backgroundColor: c.surface,
-              borderColor: c.border,
-            },
+            CARD_SHADOW,
+            { backgroundColor: c.surface, borderColor: c.border },
           ]}
         >
-          {/* Minimal header & mode toggle */}
-          <View style={styles.headerRow}>
-            <View style={[styles.segmented, { backgroundColor: c.surfaceElevated }]}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Voice capture mode"
-                onPress={() => switchMode('voice')}
-                style={[
-                  styles.segBtn,
-                  mode === 'voice' && { backgroundColor: c.surface, borderColor: c.border },
-                ]}
-              >
-                <Ionicons
-                  name="mic-outline"
-                  size={15}
-                  color={mode === 'voice' ? c.textPrimary : c.textSecondary}
-                />
-                <Text
-                  style={[
-                    styles.segLabel,
-                    { color: mode === 'voice' ? c.textPrimary : c.textSecondary },
-                  ]}
-                >
-                  Voice
-                </Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Text capture mode"
-                onPress={() => switchMode('text')}
-                style={[
-                  styles.segBtn,
-                  mode === 'text' && { backgroundColor: c.surface, borderColor: c.border },
-                ]}
-              >
-                <Ionicons
-                  name="create-outline"
-                  size={15}
-                  color={mode === 'text' ? c.textPrimary : c.textSecondary}
-                />
-                <Text
-                  style={[
-                    styles.segLabel,
-                    { color: mode === 'text' ? c.textPrimary : c.textSecondary },
-                  ]}
-                >
-                  Text
-                </Text>
-              </Pressable>
-            </View>
-
-            <View style={styles.localPill}>
-              <View style={[styles.dotSmall, { backgroundColor: c.success }]} />
-              <Text style={[styles.localPillText, { color: c.textMuted }]}>
-                {onDeviceLiveActive && supportsStrictOfflineSpeech()
-                  ? 'On-device offline'
-                  : 'On-device'}
-              </Text>
-            </View>
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Close quick capture"
-              onPress={handleCancel}
-              style={styles.closeBtn}
-            >
-              <Ionicons name="close" size={20} color={c.textSecondary} />
-            </Pressable>
-          </View>
+          {/* Quiet top drag handle */}
+          <View style={[styles.dragHandle, { backgroundColor: c.borderStrong }]} />
 
           {mode === 'voice' ? (
             <View style={styles.voiceBody}>
-              {/* Recording indicator & timer */}
-              <View style={styles.recStatusRow}>
-                <View
-                  style={[
-                    styles.recDot,
-                    { backgroundColor: recState === 'recording' ? c.danger : c.warning },
-                  ]}
-                />
-                <Text style={[styles.recStatusText, { color: c.textPrimary }]}>
-                  {recState === 'recording'
-                    ? onDeviceLiveActive
-                      ? 'Listening on-device'
-                      : 'Recording'
-                    : 'Paused'}
-                </Text>
-                <Text style={[styles.timerText, { color: c.textSecondary }]}>
-                  {formatDuration(durationMs)}
-                </Text>
+              {/* Minimal Top Row: Terracotta dot + Listening | Timer + Offline pill */}
+              <View style={styles.statusRow}>
+                <View style={styles.rowGap}>
+                  <View
+                    style={[
+                      styles.recDot,
+                      { backgroundColor: recState === 'recording' ? c.terracotta : c.textMuted },
+                    ]}
+                  />
+                  <Text
+                    style={[
+                      styles.statusLabel,
+                      { color: c.textPrimary, fontFamily: f.sansMedium },
+                    ]}
+                  >
+                    {recState === 'recording' ? 'Listening' : 'Paused'}
+                  </Text>
+                </View>
+
+                <View style={styles.rowGap}>
+                  <Text
+                    style={[
+                      styles.timerText,
+                      { color: c.textSecondary, fontFamily: f.sansMedium },
+                    ]}
+                  >
+                    {formatDuration(durationMs)}
+                  </Text>
+                  <View style={[styles.offlineBadge, { backgroundColor: c.successSoft }]}>
+                    <Text
+                      style={[
+                        styles.offlineText,
+                        { color: c.success, fontFamily: f.sansSemiBold },
+                      ]}
+                    >
+                      {onDeviceLiveActive && supportsStrictOfflineSpeech() ? 'Offline' : 'Local'}
+                    </Text>
+                  </View>
+                </View>
               </View>
 
               {micWarning && (
-                <Text style={[styles.warningText, { color: c.warning }]}>{micWarning}</Text>
+                <Text style={[styles.warnText, { color: c.terracotta, fontFamily: f.sansRegular }]}>
+                  {micWarning}
+                </Text>
               )}
 
-              {/* Animated waveform */}
-              <View style={[styles.waveformBox, { backgroundColor: c.surfaceElevated }]}>
-                {bars.map((val, idx) => (
-                  <View
-                    key={idx}
-                    style={[
-                      styles.waveBar,
-                      {
-                        height: Math.max(8, Math.round(val * 46)),
-                        backgroundColor: recState === 'recording' ? c.accent : c.textMuted,
-                        opacity: 0.45 + val * 0.55,
-                      },
-                    ]}
-                  />
-                ))}
+              {/* Sculptural Organic Vertical Waveform */}
+              <View style={styles.waveformWrap}>
+                {bars.map((val, idx) => {
+                  const centerBias = 1 - Math.abs(idx - (BAR_COUNT - 1) / 2) / (BAR_COUNT / 2);
+                  const h = Math.max(10, Math.round((val * 0.72 + centerBias * 0.28) * 64));
+                  const isEdge = centerBias < 0.35;
+                  return (
+                    <View
+                      key={idx}
+                      style={[
+                        styles.waveBar,
+                        {
+                          height: h,
+                          backgroundColor: recState === 'recording' ? c.accent : c.textMuted,
+                          opacity: isEdge ? 0.35 : 0.6 + val * 0.4,
+                        },
+                      ]}
+                    />
+                  );
+                })}
               </View>
 
-              {/* Live transcript preview / editable note */}
+              {/* Editorial Live Transcript (Editable inline, borderless) */}
               <TextInput
                 value={liveTranscript}
                 onChangeText={(txt) => {
                   committedTranscriptRef.current = txt;
                   setCombinedTranscript(txt);
                 }}
-                placeholder={
-                  onDeviceLiveActive
-                    ? 'Speak naturally… your words appear here offline on your phone'
-                    : 'Recording audio… (optional: type a note or leave blank to transcribe)'
-                }
+                placeholder="Speak naturally…"
                 placeholderTextColor={c.textMuted}
                 multiline
                 style={[
-                  styles.transcriptBox,
-                  {
-                    backgroundColor: c.bg,
-                    borderColor: c.border,
-                    color: c.textPrimary,
-                  },
+                  styles.liveProse,
+                  { color: c.textPrimary, fontFamily: f.serifRegular },
                 ]}
               />
 
-              {/* Offline audio-only preservation option */}
-              <Pressable
-                onPress={() => setQueueOfflineOnly((v) => !v)}
-                style={styles.offlineToggleRow}
-              >
-                <Ionicons
-                  name={queueOfflineOnly ? 'checkbox' : 'square-outline'}
-                  size={16}
-                  color={queueOfflineOnly ? c.accent : c.textMuted}
-                />
-                <Text style={[styles.offlineToggleText, { color: c.textSecondary }]}>
-                  Save raw audio now, transcribe later in Inbox
-                </Text>
-              </Pressable>
-
-              {/* Voice Controls: Cancel, Pause/Resume, Finish */}
-              <View style={styles.voiceActions}>
-                <Pressable
-                  onPress={handleCancel}
-                  style={[styles.secondaryBtn, { borderColor: c.border }]}
-                >
-                  <Text style={[styles.secondaryBtnText, { color: c.textSecondary }]}>
-                    Cancel
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  onPress={togglePause}
-                  style={[styles.secondaryBtn, { borderColor: c.border }]}
-                >
-                  <Ionicons
-                    name={recState === 'recording' ? 'pause' : 'play'}
-                    size={16}
-                    color={c.textPrimary}
-                  />
-                  <Text style={[styles.secondaryBtnText, { color: c.textPrimary }]}>
-                    {recState === 'recording' ? 'Pause' : 'Resume'}
-                  </Text>
-                </Pressable>
+              {/* Clean 4-Action Thumb Bar: X, Keyboard, Pause, ✓ Save */}
+              <View style={styles.controlBar}>
+                <View style={styles.leftIcons}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Cancel capture"
+                    onPress={handleCancel}
+                    hitSlop={10}
+                    style={styles.iconAction}
+                  >
+                    <Ionicons name="close" size={22} color={c.textPrimary} />
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Switch to typing"
+                    onPress={() => switchMode('text')}
+                    hitSlop={10}
+                    style={styles.iconAction}
+                  >
+                    <Ionicons name="keypad-outline" size={20} color={c.textPrimary} />
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={recState === 'recording' ? 'Pause recording' : 'Resume recording'}
+                    onPress={togglePause}
+                    hitSlop={10}
+                    style={styles.iconAction}
+                  >
+                    <Ionicons
+                      name={recState === 'recording' ? 'pause' : 'play'}
+                      size={20}
+                      color={c.textPrimary}
+                    />
+                  </Pressable>
+                </View>
 
                 <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Save voice capture"
                   onPress={handleFinishVoice}
                   disabled={saving}
-                  style={[styles.primaryBtn, { backgroundColor: c.accent }]}
+                  style={[styles.savePill, { backgroundColor: c.accent }]}
                 >
-                  <Ionicons name="checkmark" size={17} color={c.accentText} />
-                  <Text style={[styles.primaryBtnText, { color: c.accentText }]}>
-                    {saving ? 'Processing…' : 'Finish & Save'}
+                  <Ionicons name="checkmark" size={18} color={c.accentText} />
+                  <Text
+                    style={[
+                      styles.savePillText,
+                      { color: c.accentText, fontFamily: f.sansSemiBold },
+                    ]}
+                  >
+                    {saving ? 'Saving' : 'Save'}
                   </Text>
                 </Pressable>
               </View>
             </View>
           ) : (
             <View style={styles.textBody}>
+              <View style={styles.statusRow}>
+                <Text
+                  style={[styles.statusLabel, { color: c.textSecondary, fontFamily: f.sansMedium }]}
+                >
+                  Quick note
+                </Text>
+                <View style={[styles.offlineBadge, { backgroundColor: c.successSoft }]}>
+                  <Text
+                    style={[
+                      styles.offlineText,
+                      { color: c.success, fontFamily: f.sansSemiBold },
+                    ]}
+                  >
+                    Offline
+                  </Text>
+                </View>
+              </View>
+
               <TextInput
                 autoFocus
                 multiline
                 value={textValue}
                 onChangeText={setTextValue}
-                placeholder="Capture a thought, promise, idea, task, or reminder… Muki organizes it automatically."
+                placeholder="What's on your mind?"
                 placeholderTextColor={c.textMuted}
-                style={[styles.textInput, { color: c.textPrimary }]}
+                style={[
+                  styles.textProse,
+                  { color: c.textPrimary, fontFamily: f.serifRegular },
+                ]}
               />
-              <View style={styles.textFooter}>
-                <Text style={[styles.hintText, { color: c.textMuted }]}>
-                  No folders or tags needed · stays offline
-                </Text>
+
+              <View style={styles.controlBar}>
+                <View style={styles.leftIcons}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Cancel capture"
+                    onPress={handleCancel}
+                    hitSlop={10}
+                    style={styles.iconAction}
+                  >
+                    <Ionicons name="close" size={22} color={c.textPrimary} />
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Switch to voice"
+                    onPress={() => switchMode('voice')}
+                    hitSlop={10}
+                    style={styles.iconAction}
+                  >
+                    <Ionicons name="mic-outline" size={21} color={c.textPrimary} />
+                  </Pressable>
+                </View>
+
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="Save captured note"
+                  accessibilityLabel="Save text note"
                   onPress={handleSaveText}
                   disabled={!textValue.trim() || saving}
                   style={[
-                    styles.primaryBtn,
+                    styles.savePill,
                     {
                       backgroundColor: textValue.trim() ? c.accent : c.surfaceElevated,
                     },
                   ]}
                 >
+                  <Ionicons
+                    name="checkmark"
+                    size={18}
+                    color={textValue.trim() ? c.accentText : c.textMuted}
+                  />
                   <Text
                     style={[
-                      styles.primaryBtnText,
-                      { color: textValue.trim() ? c.accentText : c.textMuted },
+                      styles.savePillText,
+                      {
+                        color: textValue.trim() ? c.accentText : c.textMuted,
+                        fontFamily: f.sansSemiBold,
+                      },
                     ]}
                   >
-                    {saving ? 'Saving…' : 'Save'}
+                    {saving ? 'Saving' : 'Save'}
                   </Text>
                 </Pressable>
               </View>
             </View>
           )}
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -742,174 +724,117 @@ export function QuickCaptureOverlay() {
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 18,
+    justifyContent: 'flex-end',
+    padding: 16,
+    paddingBottom: 24,
   },
   sheet: {
     width: '100%',
-    maxWidth: 540,
-    borderRadius: 22,
+    maxWidth: 520,
+    alignSelf: 'center',
+    borderRadius: 28,
     borderWidth: 1,
-    padding: 20,
-    shadowColor: '#000',
-    shadowOpacity: 0.12,
-    shadowRadius: 24,
-    shadowOffset: { width: 0, height: 10 },
-    elevation: 10,
+    paddingHorizontal: 24,
+    paddingTop: 12,
+    paddingBottom: 24,
   },
-  headerRow: {
+  dragHandle: {
+    width: 38,
+    height: 4,
+    borderRadius: 99,
+    alignSelf: 'center',
+    marginBottom: 18,
+    opacity: 0.45,
+  },
+  voiceBody: {
+    gap: 22,
+  },
+  textBody: {
+    gap: 18,
+  },
+  statusRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 18,
-    gap: 10,
   },
-  segmented: {
-    flexDirection: 'row',
-    borderRadius: 999,
-    padding: 3,
-    gap: 4,
-  },
-  segBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingVertical: 6,
-    paddingHorizontal: 14,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: 'transparent',
-  },
-  segLabel: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  localPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginLeft: 'auto',
-  },
-  dotSmall: {
-    width: 7,
-    height: 7,
-    borderRadius: 99,
-  },
-  localPillText: {
-    fontSize: 12,
-    fontWeight: '500',
-  },
-  closeBtn: {
-    padding: 4,
-  },
-  voiceBody: {
-    gap: 14,
-  },
-  recStatusRow: {
+  rowGap: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
   },
   recDot: {
-    width: 10,
-    height: 10,
+    width: 9,
+    height: 9,
     borderRadius: 99,
   },
-  recStatusText: {
-    fontSize: 15,
-    fontWeight: '600',
+  statusLabel: {
+    fontSize: 14,
   },
   timerText: {
-    fontSize: 14,
+    fontSize: 13,
     fontVariant: ['tabular-nums'],
-    marginLeft: 'auto',
   },
-  warningText: {
+  offlineBadge: {
+    paddingVertical: 3,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+  },
+  offlineText: {
+    fontSize: 11,
+  },
+  warnText: {
     fontSize: 12,
     lineHeight: 17,
   },
-  waveformBox: {
-    height: 68,
-    borderRadius: 14,
-    paddingHorizontal: 14,
+  waveformWrap: {
+    height: 76,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 4,
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 6,
   },
   waveBar: {
-    flex: 1,
+    width: 4,
     borderRadius: 99,
-    maxWidth: 6,
   },
-  transcriptBox: {
+  liveProse: {
     minHeight: 72,
-    maxHeight: 130,
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 12,
-    fontSize: 14,
-    lineHeight: 20,
+    maxHeight: 150,
+    fontSize: 22,
+    lineHeight: 30,
     textAlignVertical: 'top',
   },
-  offlineToggleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  offlineToggleText: {
-    fontSize: 12,
-  },
-  voiceActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-    gap: 8,
-    marginTop: 4,
-  },
-  textBody: {
-    gap: 14,
-  },
-  textInput: {
+  textProse: {
     minHeight: 130,
-    maxHeight: 240,
-    fontSize: 16,
-    lineHeight: 24,
+    maxHeight: 220,
+    fontSize: 22,
+    lineHeight: 30,
     textAlignVertical: 'top',
   },
-  textFooter: {
+  controlBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingTop: 10,
+    marginTop: 4,
   },
-  hintText: {
-    fontSize: 12,
-  },
-  primaryBtn: {
+  leftIcons: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingVertical: 10,
-    paddingHorizontal: 18,
-    borderRadius: 999,
+    gap: 18,
   },
-  primaryBtnText: {
-    fontSize: 14,
-    fontWeight: '600',
+  iconAction: {
+    padding: 6,
   },
-  secondaryBtn: {
+  savePill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingVertical: 9,
-    paddingHorizontal: 14,
+    gap: 7,
+    paddingVertical: 12,
+    paddingHorizontal: 22,
     borderRadius: 999,
-    borderWidth: 1,
   },
-  secondaryBtnText: {
-    fontSize: 13,
-    fontWeight: '500',
+  savePillText: {
+    fontSize: 15,
   },
 });

@@ -22,7 +22,7 @@ import {
 import { MukiService } from '../../core/usecases/muki-service';
 import { DARK_THEME, LIGHT_THEME, MukiTheme } from '../theme/tokens';
 
-export type ActiveTab = 'today' | 'inbox' | 'assistant' | 'memory' | 'plan';
+export type ActiveTab = 'now' | 'vault' | 'week';
 
 interface MukiContextValue {
   readonly ready: boolean;
@@ -37,6 +37,8 @@ interface MukiContextValue {
   readonly selectedMemoryId: string | null;
   readonly openMemoryDetail: (memoryId: string) => void;
   readonly closeMemoryDetail: () => void;
+  readonly reviewSheetOpen: boolean;
+  readonly setReviewSheetOpen: (open: boolean) => void;
   readonly settingsOpen: boolean;
   readonly setSettingsOpen: (open: boolean) => void;
   readonly toastMessage: string | null;
@@ -57,7 +59,7 @@ interface MukiContextValue {
   readonly availableMinutes: number;
   readonly setAvailableMinutes: (minutes: number) => void;
   readonly assistantHistory: readonly AssistantMessage[];
-  readonly sendAssistantQuestion: (question: string) => Promise<void>;
+  readonly sendAssistantQuestion: (question: string) => Promise<AssistantMessage | null>;
   readonly clearAssistantHistory: () => void;
   readonly refreshAll: () => Promise<void>;
 }
@@ -73,10 +75,11 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
   const service = serviceRef.current;
 
   const [ready, setReady] = useState(false);
-  const [activeTab, setActiveTab] = useState<ActiveTab>('today');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('now');
   const [captureOpen, setCaptureOpen] = useState(false);
   const [captureMode, setCaptureMode] = useState<CaptureModality>('voice');
   const [selectedMemoryId, setSelectedMemoryId] = useState<string | null>(null);
+  const [reviewSheetOpen, setReviewSheetOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -98,7 +101,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setToastMessage(null), 2800);
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), 2600);
   }, []);
 
   const refreshAll = useCallback(async () => {
@@ -153,7 +156,6 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
     };
   }, [service, refreshAll]);
 
-  // Recompute daily plan smoothly when user adjusts available time
   useEffect(() => {
     if (!ready) return;
     service.getDailyPlan(availableMinutes).then(setDailyPlan).catch(() => {});
@@ -186,7 +188,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
     return () => sub.remove();
   }, [openCapture]);
 
-  // Web/tablet keyboard shortcut: Ctrl+K or Cmd+K opens Quick Capture immediately
+  // Web/tablet keyboard shortcut: Ctrl+K or Cmd+K opens Quick Capture
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -202,9 +204,9 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
   }, [openCapture, closeCapture, captureOpen]);
 
   const sendAssistantQuestion = useCallback(
-    async (question: string) => {
+    async (question: string): Promise<AssistantMessage | null> => {
       const trimmed = question.trim();
-      if (!trimmed) return;
+      if (!trimmed) return null;
       const userMsg: AssistantMessage = {
         id: `usr_${Date.now()}`,
         role: 'user',
@@ -220,6 +222,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       setAssistantHistory(nextHistory);
       const reply = await service.askAssistant(trimmed, assistantHistory);
       setAssistantHistory([...nextHistory, reply]);
+      return reply;
     },
     [assistantHistory, service]
   );
@@ -248,6 +251,8 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       selectedMemoryId,
       openMemoryDetail: (id: string) => setSelectedMemoryId(id),
       closeMemoryDetail: () => setSelectedMemoryId(null),
+      reviewSheetOpen,
+      setReviewSheetOpen,
       settingsOpen,
       setSettingsOpen,
       toastMessage,
@@ -280,6 +285,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       openCapture,
       closeCapture,
       selectedMemoryId,
+      reviewSheetOpen,
       settingsOpen,
       toastMessage,
       showToast,

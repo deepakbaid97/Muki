@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -11,14 +12,24 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { AudioPlayer, createAudioPlayer, setAudioModeAsync } from 'expo-audio';
+import * as Haptics from 'expo-haptics';
 import {
   AudioAsset,
   MEMORY_CATEGORIES,
   Memory,
   MemoryCategory,
   MemoryRelation,
+  TaskItem,
 } from '../../core/domain/types';
 import { useMuki } from '../context/MukiContext';
+import { CARD_SHADOW } from '../theme/tokens';
+
+function formatSecs(ms: number): string {
+  const s = Math.max(1, Math.round(ms / 1000));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, '0')}`;
+}
 
 export function MemoryDetailModal() {
   const {
@@ -26,6 +37,7 @@ export function MemoryDetailModal() {
     closeMemoryDetail,
     service,
     memories,
+    tasks,
     theme,
     refreshAll,
     showToast,
@@ -40,7 +52,9 @@ export function MemoryDetailModal() {
   const [retryTranscript, setRetryTranscript] = useState('');
   const [isPlaying, setIsPlaying] = useState(false);
   const [retrying, setRetrying] = useState(false);
-  const [inlineFeedback, setInlineFeedback] = useState<{
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [categoryPickerOpen, setCategoryPickerOpen] = useState(false);
+  const [inlineNotice, setInlineNotice] = useState<{
     kind: 'info' | 'error' | 'success';
     text: string;
   } | null>(null);
@@ -78,7 +92,9 @@ export function MemoryDetailModal() {
 
   useEffect(() => {
     stopAndReleasePlayer();
-    setInlineFeedback(null);
+    setInlineNotice(null);
+    setMenuOpen(false);
+    setCategoryPickerOpen(false);
     if (selectedMemoryId) {
       load(selectedMemoryId);
     } else {
@@ -94,64 +110,69 @@ export function MemoryDetailModal() {
   if (!selectedMemoryId || !memory) return null;
 
   const c = theme.colors;
+  const f = theme.fonts;
+
+  const isDirty =
+    titleDraft.trim() !== memory.title ||
+    contentDraft.trim() !== memory.content ||
+    categoryDraft !== memory.category;
+
+  const linkedTasks: TaskItem[] = tasks.filter(
+    (t) => t.sourceMemoryId === memory.id && t.status !== 'cancelled'
+  );
+  const activeRelations = relations.filter((r) => r.status !== 'rejected');
 
   const handleTogglePlay = async () => {
     if (!audio || audio.deletedAt !== null) return;
-
     if (isPlaying && playerRef.current) {
       playerRef.current.pause();
       setIsPlaying(false);
       return;
     }
-
     if (!audio.uri || audio.uri.startsWith('local://')) {
-      setInlineFeedback({
+      setInlineNotice({
         kind: 'info',
-        text: 'This older recording was captured before native audio recording was enabled. Record a new voice note to play it back.',
+        text: 'Audio file is unavailable for this older sample capture.',
       });
       return;
     }
-
     try {
       await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
       if (!playerRef.current) {
         const player = createAudioPlayer(audio.uri);
         player.addListener('playbackStatusUpdate', (st) => {
-          if (st.didJustFinish) {
-            setIsPlaying(false);
-          }
+          if (st.didJustFinish) setIsPlaying(false);
         });
         playerRef.current = player;
       }
       await playerRef.current.seekTo(0);
       playerRef.current.play();
       setIsPlaying(true);
-      setInlineFeedback(null);
+      setInlineNotice(null);
     } catch (err) {
-      setInlineFeedback({
+      setInlineNotice({
         kind: 'error',
-        text: err instanceof Error ? `Playback error: ${err.message}` : 'Could not play audio file.',
+        text: err instanceof Error ? err.message : 'Playback unavailable.',
       });
       setIsPlaying(false);
     }
   };
 
-  const handleSave = async () => {
+  const handleSaveEdits = async () => {
     try {
       await service.editMemory(memory.id, {
         title: titleDraft,
-        content: contentDraft || memory.content || 'Untitled note',
+        content: contentDraft || memory.content || 'Untitled',
         category: categoryDraft,
         needsReview: false,
       });
       await refreshAll();
       await load(memory.id);
-      setInlineFeedback({ kind: 'success', text: 'Changes saved locally.' });
-      showToast('Memory updated');
+      setInlineNotice({ kind: 'success', text: 'Saved' });
     } catch (err) {
-      setInlineFeedback({
+      setInlineNotice({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Update failed',
+        text: err instanceof Error ? err.message : 'Save failed',
       });
     }
   };
@@ -159,11 +180,9 @@ export function MemoryDetailModal() {
   const handleRetry = async () => {
     if (retrying) return;
     setRetrying(true);
-    setInlineFeedback({
+    setInlineNotice({
       kind: 'info',
-      text: retryTranscript.trim()
-        ? 'Extracting tasks, reminders, and people locally…'
-        : 'Contacting local Whisper transcription engine…',
+      text: retryTranscript.trim() ? 'Organizing locally…' : 'Transcribing on-device…',
     });
     try {
       const res = await service.retryProcessing(
@@ -173,506 +192,662 @@ export function MemoryDetailModal() {
       await refreshAll();
       await load(memory.id);
       if (res.memory.processingStatus === 'processed') {
-        const parts: string[] = [`Categorized as ${res.memory.category}`];
-        if (res.tasks.length > 0) parts.push(`${res.tasks.length} task`);
-        if (res.reminders.length > 0) parts.push(`${res.reminders.length} reminder`);
-        setInlineFeedback({
-          kind: 'success',
-          text: `Processed locally: ${parts.join(' · ')}.`,
-        });
-        showToast('Processed successfully');
+        setInlineNotice({ kind: 'success', text: `Processed · ${res.memory.category}` });
       } else {
-        setInlineFeedback({
+        setInlineNotice({
           kind: 'error',
-          text:
-            res.memory.processingError ??
-            'Local Whisper server is not running yet. Run "npm run stt" on your PC or type a transcript above.',
+          text: res.memory.processingError ?? 'Type a quick transcript above to process offline.',
         });
       }
-    } catch (err) {
-      setInlineFeedback({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'Retry failed.',
-      });
     } finally {
       setRetrying(false);
     }
   };
 
   const handleDeleteAudioOnly = async () => {
+    setMenuOpen(false);
     stopAndReleasePlayer();
     await service.deleteAudioOnly(memory.id);
     await refreshAll();
     await load(memory.id);
-    setInlineFeedback({ kind: 'info', text: 'Original audio deleted. Transcript preserved.' });
-    showToast('Original audio deleted · transcript kept');
+    setInlineNotice({ kind: 'info', text: 'Audio deleted · transcript kept.' });
   };
 
   const handleDeleteMemory = async () => {
+    setMenuOpen(false);
     stopAndReleasePlayer();
     await service.deleteMemory(memory.id);
     await refreshAll();
     closeMemoryDetail();
-    showToast('Memory permanently deleted');
+    showToast('Memory deleted');
   };
 
   const handleRelationDecision = async (relId: string, decision: 'accepted' | 'rejected') => {
+    if (Platform.OS !== 'web') {
+      Haptics.selectionAsync().catch(() => {});
+    }
     await service.reviewRelation(relId, decision);
     await refreshAll();
     await load(memory.id);
-    setInlineFeedback({
-      kind: 'success',
-      text: decision === 'accepted' ? 'Connection confirmed.' : 'Connection rejected.',
-    });
   };
+
+  const handleToggleLinkedTask = async (task: TaskItem) => {
+    const next = task.status === 'completed' ? 'todo' : 'completed';
+    await service.updateTaskStatus(task.id, next);
+    await refreshAll();
+  };
+
+  const waveBars =
+    audio && audio.waveformSamples.length >= 16
+      ? audio.waveformSamples.slice(0, 22)
+      : [0.3, 0.5, 0.7, 0.4, 0.85, 0.6, 0.35, 0.5, 0.9, 0.5, 0.4, 0.75, 0.55, 0.3, 0.45, 0.6, 0.35, 0.25];
 
   return (
     <Modal
       visible={Boolean(selectedMemoryId)}
-      transparent
-      animationType="fade"
+      animationType="slide"
+      presentationStyle="pageSheet"
       onRequestClose={closeMemoryDetail}
     >
-      <View style={[styles.backdrop, { backgroundColor: c.overlayBackdrop }]}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={closeMemoryDetail} />
-        <View style={[styles.sheet, { backgroundColor: c.surface, borderColor: c.border }]}>
-          <View style={styles.header}>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.eyebrow, { color: c.textMuted }]}>
-                {memory.modality === 'voice' ? 'VOICE MEMORY' : 'TEXT MEMORY'} ·{' '}
-                {memory.processingOrigin === 'cloud-opt-in' ? 'CLOUD (OPT-IN)' : 'LOCAL OFFLINE'}
-                {memory.isDemoData ? ' · SAMPLE' : ''}
+      <View style={[styles.screen, { backgroundColor: c.bg }]}>
+        {/* Minimal Editorial Top Bar: Back | Category Pill | Overflow ... */}
+        <View style={styles.topBar}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+            onPress={closeMemoryDetail}
+            hitSlop={10}
+            style={styles.topIconBtn}
+          >
+            <Ionicons name="arrow-back" size={22} color={c.textPrimary} />
+          </Pressable>
+
+          <Pressable
+            onPress={() => setCategoryPickerOpen((v) => !v)}
+            style={[styles.centerPill, { backgroundColor: c.surfaceElevated }]}
+          >
+            <Text style={[styles.centerPillText, { color: c.textSecondary, fontFamily: f.sansMedium }]}>
+              {categoryDraft.charAt(0).toUpperCase() + categoryDraft.slice(1)} ·{' '}
+              {memory.processingOrigin === 'cloud-opt-in' ? 'Cloud' : 'On-device'}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="More options"
+            onPress={() => setMenuOpen((v) => !v)}
+            hitSlop={10}
+            style={styles.topIconBtn}
+          >
+            <Ionicons name="ellipsis-horizontal" size={22} color={c.textPrimary} />
+          </Pressable>
+        </View>
+
+        {/* Quiet Overflow Popover (Destructive options tucked out of sight!) */}
+        {menuOpen && (
+          <View
+            style={[
+              styles.overflowMenu,
+              CARD_SHADOW,
+              { backgroundColor: c.surface, borderColor: c.border },
+            ]}
+          >
+            <Pressable
+              onPress={() => {
+                setMenuOpen(false);
+                setCategoryPickerOpen((v) => !v);
+              }}
+              style={styles.menuItem}
+            >
+              <Ionicons name="pricetag-outline" size={16} color={c.textPrimary} />
+              <Text style={[styles.menuText, { color: c.textPrimary, fontFamily: f.sansMedium }]}>
+                Change category
               </Text>
-              <Text style={[styles.timestamp, { color: c.textSecondary }]}>
-                {new Date(memory.createdAt).toLocaleString()}
+            </Pressable>
+            {audio && audio.deletedAt === null && (
+              <Pressable onPress={handleDeleteAudioOnly} style={styles.menuItem}>
+                <Ionicons name="volume-mute-outline" size={16} color={c.terracotta} />
+                <Text style={[styles.menuText, { color: c.terracotta, fontFamily: f.sansMedium }]}>
+                  Delete audio only
+                </Text>
+              </Pressable>
+            )}
+            <Pressable onPress={handleDeleteMemory} style={styles.menuItem}>
+              <Ionicons name="trash-outline" size={16} color={c.danger} />
+              <Text style={[styles.menuText, { color: c.danger, fontFamily: f.sansMedium }]}>
+                Delete memory
               </Text>
-            </View>
-            <Pressable onPress={closeMemoryDetail} style={{ padding: 6 }}>
-              <Ionicons name="close" size={22} color={c.textSecondary} />
             </Pressable>
           </View>
+        )}
 
-          <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.body}>
-            {/* Inline visible feedback banner (never hidden behind Modal!) */}
-            {inlineFeedback && (
-              <View
+        <ScrollView
+          contentContainerStyle={styles.body}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          {/* Optional Category Picker Strip */}
+          {categoryPickerOpen && (
+            <View style={styles.catWrap}>
+              {MEMORY_CATEGORIES.map((cat) => {
+                const active = categoryDraft === cat;
+                return (
+                  <Pressable
+                    key={cat}
+                    onPress={async () => {
+                      setCategoryDraft(cat);
+                      setCategoryPickerOpen(false);
+                      await service.editMemory(memory.id, { category: cat });
+                      await refreshAll();
+                      await load(memory.id);
+                    }}
+                    style={[
+                      styles.catPill,
+                      { backgroundColor: active ? c.accent : c.surfaceElevated },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.catText,
+                        { color: active ? c.accentText : c.textPrimary, fontFamily: f.sansMedium },
+                      ]}
+                    >
+                      {cat}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
+
+          {/* Inline Notice */}
+          {inlineNotice && (
+            <View
+              style={[
+                styles.noticePill,
+                {
+                  backgroundColor:
+                    inlineNotice.kind === 'error'
+                      ? c.dangerSoft
+                      : inlineNotice.kind === 'success'
+                        ? c.successSoft
+                        : c.surfaceElevated,
+                },
+              ]}
+            >
+              <Text
                 style={[
-                  styles.card,
+                  styles.noticeText,
                   {
-                    backgroundColor:
-                      inlineFeedback.kind === 'error'
-                        ? c.dangerSoft
-                        : inlineFeedback.kind === 'success'
-                          ? c.successSoft
-                          : c.accentSoft,
-                    borderColor:
-                      inlineFeedback.kind === 'error'
+                    color:
+                      inlineNotice.kind === 'error'
                         ? c.danger
-                        : inlineFeedback.kind === 'success'
+                        : inlineNotice.kind === 'success'
                           ? c.success
-                          : c.accent,
+                          : c.textSecondary,
+                    fontFamily: f.sansMedium,
                   },
                 ]}
               >
-                <Text
-                  style={[
-                    styles.bodySmall,
-                    {
-                      color:
-                        inlineFeedback.kind === 'error'
-                          ? c.danger
-                          : inlineFeedback.kind === 'success'
-                            ? c.success
-                            : c.accent,
-                      fontWeight: '600',
-                    },
-                  ]}
-                >
-                  {inlineFeedback.text}
-                </Text>
-              </View>
-            )}
-
-            {/* Original audio bar */}
-            {audio && (
-              <View style={[styles.card, { backgroundColor: c.surfaceElevated, borderColor: c.border }]}>
-                <View style={styles.rowBetween}>
-                  <View style={styles.rowGap}>
-                    <Ionicons name="musical-notes-outline" size={16} color={c.accent} />
-                    <Text style={[styles.cardTitle, { color: c.textPrimary }]}>
-                      Original Audio ({Math.round(audio.durationMs / 1000)}s)
-                    </Text>
-                  </View>
-                  {audio.deletedAt === null ? (
-                    <View style={styles.rowGap}>
-                      <Pressable
-                        onPress={handleTogglePlay}
-                        style={[styles.smallChip, { backgroundColor: c.accentSoft }]}
-                      >
-                        <Ionicons
-                          name={isPlaying ? 'pause' : 'play'}
-                          size={13}
-                          color={c.accent}
-                        />
-                        <Text style={[styles.smallChipText, { color: c.accent }]}>
-                          {isPlaying ? 'Pause' : 'Play'}
-                        </Text>
-                      </Pressable>
-                      <Pressable
-                        onPress={handleDeleteAudioOnly}
-                        style={[styles.smallChip, { backgroundColor: c.dangerSoft }]}
-                      >
-                        <Text style={[styles.smallChipText, { color: c.danger }]}>
-                          Delete Audio Only
-                        </Text>
-                      </Pressable>
-                    </View>
-                  ) : (
-                    <Text style={[styles.mutedSmall, { color: c.textMuted }]}>
-                      Audio deleted · transcript preserved
-                    </Text>
-                  )}
-                </View>
-              </View>
-            )}
-
-            {/* Failed processing retry block */}
-            {memory.processingStatus === 'failed' && (
-              <View style={[styles.card, { backgroundColor: c.warningSoft, borderColor: c.warning }]}>
-                <Text style={[styles.cardTitle, { color: c.warning }]}>
-                  Processing Pending Retry
-                </Text>
-                <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
-                  {memory.processingError ??
-                    'Your original audio is saved safely. Start local Whisper ("npm run stt") and tap Retry, or type the transcript below.'}
-                </Text>
-                <TextInput
-                  value={retryTranscript}
-                  onChangeText={setRetryTranscript}
-                  placeholder="Optional: type transcript to process offline right now…"
-                  placeholderTextColor={c.textMuted}
-                  multiline
-                  style={[
-                    styles.input,
-                    { backgroundColor: c.surface, borderColor: c.border, color: c.textPrimary },
-                  ]}
-                />
-                <Pressable
-                  onPress={handleRetry}
-                  disabled={retrying}
-                  style={[
-                    styles.primaryBtn,
-                    {
-                      backgroundColor: c.accent,
-                      alignSelf: 'flex-start',
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 8,
-                      opacity: retrying ? 0.7 : 1,
-                    },
-                  ]}
-                >
-                  {retrying && <ActivityIndicator size="small" color={c.accentText} />}
-                  <Text style={[styles.primaryBtnText, { color: c.accentText }]}>
-                    {retrying
-                      ? 'Processing…'
-                      : retryTranscript.trim()
-                        ? 'Process Transcript'
-                        : 'Retry Auto-Transcription'}
-                  </Text>
-                </Pressable>
-              </View>
-            )}
-
-            {/* Title */}
-            <View style={styles.field}>
-              <Text style={[styles.label, { color: c.textSecondary }]}>Title</Text>
-              <TextInput
-                value={titleDraft}
-                onChangeText={setTitleDraft}
-                style={[
-                  styles.input,
-                  { backgroundColor: c.bg, borderColor: c.border, color: c.textPrimary },
-                ]}
-              />
+                {inlineNotice.text}
+              </Text>
             </View>
+          )}
 
-            {/* Editable Transcript / Content */}
-            <View style={styles.field}>
-              <Text style={[styles.label, { color: c.textSecondary }]}>
-                Transcript / Note (Editable)
+          {/* Editorial Title + Quiet Timestamp */}
+          <View style={styles.titleBlock}>
+            <TextInput
+              value={titleDraft}
+              onChangeText={setTitleDraft}
+              multiline
+              style={[
+                styles.editorialTitle,
+                { color: c.textPrimary, fontFamily: f.serifMedium },
+              ]}
+            />
+            <Text style={[styles.timestamp, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+              Captured{' '}
+              {new Date(memory.createdAt).toLocaleDateString('en-US', {
+                month: 'short',
+                day: 'numeric',
+              })}{' '}
+              ·{' '}
+              {new Date(memory.createdAt).toLocaleTimeString('en-US', {
+                hour: 'numeric',
+                minute: '2-digit',
+              })}
+            </Text>
+          </View>
+
+          {/* Compact Tactile Audio Player Pill */}
+          {audio && audio.deletedAt === null && (
+            <View
+              style={[
+                styles.audioPill,
+                CARD_SHADOW,
+                { backgroundColor: c.surface, borderColor: c.border },
+              ]}
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={isPlaying ? 'Pause audio' : 'Play audio'}
+                onPress={handleTogglePlay}
+                style={[styles.playCircle, { backgroundColor: c.accent }]}
+              >
+                <Ionicons
+                  name={isPlaying ? 'pause' : 'play'}
+                  size={17}
+                  color={c.accentText}
+                />
+              </Pressable>
+
+              <View style={styles.miniWaveRow}>
+                {waveBars.map((v, i) => (
+                  <View
+                    key={i}
+                    style={[
+                      styles.miniBar,
+                      {
+                        height: Math.max(6, Math.round(v * 26)),
+                        backgroundColor: i < 6 || isPlaying ? c.accent : c.borderStrong,
+                      },
+                    ]}
+                  />
+                ))}
+              </View>
+
+              <Text style={[styles.audioDur, { color: c.textSecondary, fontFamily: f.sansMedium }]}>
+                {formatSecs(audio.durationMs)}
+              </Text>
+            </View>
+          )}
+
+          {/* Pending / Failed Processing Block (Only shown when needed) */}
+          {memory.processingStatus === 'failed' && (
+            <View
+              style={[
+                styles.retryCard,
+                { backgroundColor: c.terracottaSoft, borderColor: c.border },
+              ]}
+            >
+              <Text style={[styles.retrySub, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+                {memory.processingError ?? 'Audio saved safely. Add a note or retry transcription.'}
               </Text>
               <TextInput
-                value={contentDraft}
-                onChangeText={setContentDraft}
+                value={retryTranscript}
+                onChangeText={setRetryTranscript}
+                placeholder="Type transcript to process now…"
+                placeholderTextColor={c.textMuted}
                 multiline
                 style={[
-                  styles.input,
-                  styles.multiline,
-                  { backgroundColor: c.bg, borderColor: c.border, color: c.textPrimary },
+                  styles.retryInput,
+                  { backgroundColor: c.surface, borderColor: c.border, color: c.textPrimary, fontFamily: f.sansRegular },
                 ]}
               />
+              <Pressable
+                onPress={handleRetry}
+                disabled={retrying}
+                style={[styles.retryBtn, { backgroundColor: c.accent }]}
+              >
+                {retrying && <ActivityIndicator size="small" color={c.accentText} />}
+                <Text style={[styles.retryBtnText, { color: c.accentText, fontFamily: f.sansSemiBold }]}>
+                  {retrying
+                    ? 'Processing…'
+                    : retryTranscript.trim()
+                      ? 'Process'
+                      : 'Retry transcription'}
+                </Text>
+              </Pressable>
             </View>
+          )}
 
-            {/* Distinction: Immutable Original Capture vs AI Summary */}
-            {memory.rawText.length > 0 && memory.rawText !== memory.content && (
-              <View style={[styles.card, { backgroundColor: c.bg, borderColor: c.border }]}>
-                <Text style={[styles.label, { color: c.textMuted }]}>
-                  Original Captured Words (Unmodified)
-                </Text>
-                <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
-                  “{memory.rawText}”
-                </Text>
-              </View>
-            )}
+          {/* Spacious Editable Transcript Prose */}
+          <TextInput
+            value={contentDraft}
+            onChangeText={setContentDraft}
+            multiline
+            placeholder="Write or refine your note…"
+            placeholderTextColor={c.textMuted}
+            style={[
+              styles.proseBody,
+              { color: c.textPrimary, fontFamily: f.sansRegular },
+            ]}
+          />
 
-            {memory.aiSummary && (
-              <View style={[styles.card, { backgroundColor: c.accentSoft, borderColor: c.border }]}>
-                <Text style={[styles.label, { color: c.accent }]}>
-                  AI Inferred Summary (
-                  {memory.categorySource === 'user' ? 'Category verified by you' : 'Auto-categorized'})
-                </Text>
-                <Text style={[styles.bodySmall, { color: c.textPrimary }]}>
-                  {memory.aiSummary}
-                </Text>
-              </View>
-            )}
+          {/* Show Save Pill ONLY when user edited text */}
+          {isDirty && (
+            <Pressable
+              onPress={handleSaveEdits}
+              style={[styles.saveEditsPill, { backgroundColor: c.accent }]}
+            >
+              <Text style={[styles.saveEditsText, { color: c.accentText, fontFamily: f.sansSemiBold }]}>
+                Save changes
+              </Text>
+            </Pressable>
+          )}
 
-            {/* Category selector */}
-            <View style={styles.field}>
-              <Text style={[styles.label, { color: c.textSecondary }]}>Category</Text>
-              <View style={styles.categoryWrap}>
-                {MEMORY_CATEGORIES.map((cat) => {
-                  const selected = categoryDraft === cat;
-                  return (
-                    <Pressable
-                      key={cat}
-                      onPress={() => setCategoryDraft(cat)}
+          {/* Original unmodified quote (only if user edited transcript) */}
+          {memory.rawText.length > 0 && memory.rawText !== memory.content && (
+            <View style={[styles.originalNoteBox, { borderLeftColor: c.borderStrong }]}>
+              <Text style={[styles.originalLabel, { color: c.textMuted, fontFamily: f.sansMedium }]}>
+                Original capture
+              </Text>
+              <Text style={[styles.originalText, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+                “{memory.rawText}”
+              </Text>
+            </View>
+          )}
+
+          {/* Compact "Muki found" Footer */}
+          {(linkedTasks.length > 0 || activeRelations.length > 0) && (
+            <View style={styles.foundSection}>
+              <Text style={[styles.foundLabel, { color: c.textSecondary, fontFamily: f.sansMedium }]}>
+                Muki found
+              </Text>
+
+              {linkedTasks.map((task) => {
+                const done = task.status === 'completed';
+                return (
+                  <Pressable
+                    key={task.id}
+                    onPress={() => handleToggleLinkedTask(task)}
+                    style={[
+                      styles.foundCard,
+                      { backgroundColor: c.surface, borderColor: c.border },
+                    ]}
+                  >
+                    <View
                       style={[
-                        styles.catChip,
+                        styles.foundCircle,
                         {
-                          backgroundColor: selected ? c.accent : c.surfaceElevated,
-                          borderColor: selected ? c.accent : c.border,
+                          borderColor: done ? c.success : c.accent,
+                          backgroundColor: done ? c.success : 'transparent',
                         },
                       ]}
                     >
-                      <Text
-                        style={[
-                          styles.catChipText,
-                          { color: selected ? c.accentText : c.textSecondary },
-                        ]}
+                      {done && <Ionicons name="checkmark" size={12} color="#FFFFFF" />}
+                    </View>
+                    <Text
+                      style={[
+                        styles.foundText,
+                        {
+                          color: done ? c.textMuted : c.textPrimary,
+                          textDecorationLine: done ? 'line-through' : 'none',
+                          fontFamily: f.sansMedium,
+                        },
+                      ]}
+                    >
+                      {task.title}
+                      {task.dueDate ? ` · ${task.dueDate}` : ''}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+
+              {activeRelations.map((rel) => {
+                const otherId =
+                  rel.sourceMemoryId === memory.id ? rel.targetMemoryId : rel.sourceMemoryId;
+                const other = memories.find((m) => m.id === otherId);
+                if (!other) return null;
+                return (
+                  <View
+                    key={rel.id}
+                    style={[
+                      styles.foundCard,
+                      { backgroundColor: c.surface, borderColor: c.border },
+                    ]}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.foundText, { color: c.textPrimary, fontFamily: f.sansMedium }]}
+                    >
+                      {rel.status === 'accepted'
+                        ? `Linked: ${other.title}`
+                        : `Link to ${other.title}?`}
+                    </Text>
+                    <View style={styles.relActions}>
+                      {rel.status === 'suggested' && (
+                        <Pressable
+                          accessibilityLabel="Accept link"
+                          onPress={() => handleRelationDecision(rel.id, 'accepted')}
+                          style={[styles.circleAction, { backgroundColor: c.successSoft }]}
+                        >
+                          <Ionicons name="checkmark" size={15} color={c.success} />
+                        </Pressable>
+                      )}
+                      <Pressable
+                        accessibilityLabel="Reject link"
+                        onPress={() => handleRelationDecision(rel.id, 'rejected')}
+                        style={[styles.circleAction, { backgroundColor: c.surfaceElevated }]}
                       >
-                        {cat}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
+                        <Ionicons name="close" size={15} color={c.textSecondary} />
+                      </Pressable>
+                    </View>
+                  </View>
+                );
+              })}
             </View>
-
-            {/* Related Memories */}
-            {relations.filter((r) => r.status !== 'rejected').length > 0 && (
-              <View style={styles.field}>
-                <Text style={[styles.label, { color: c.textSecondary }]}>Connections</Text>
-                {relations
-                  .filter((r) => r.status !== 'rejected')
-                  .map((rel) => {
-                    const otherId =
-                      rel.sourceMemoryId === memory.id ? rel.targetMemoryId : rel.sourceMemoryId;
-                    const other = memories.find((m) => m.id === otherId);
-                    if (!other) return null;
-                    return (
-                      <View
-                        key={rel.id}
-                        style={[
-                          styles.card,
-                          { backgroundColor: c.bg, borderColor: c.border },
-                        ]}
-                      >
-                        <Text style={[styles.cardTitle, { color: c.textPrimary }]}>
-                          {other.title}
-                        </Text>
-                        <Text style={[styles.mutedSmall, { color: c.textSecondary }]}>
-                          {rel.status === 'accepted' ? 'Confirmed' : 'Suggested'} · {rel.reason}
-                        </Text>
-                        <View style={[styles.rowGap, { marginTop: 8 }]}>
-                          {rel.status === 'suggested' && (
-                            <Pressable
-                              onPress={() => handleRelationDecision(rel.id, 'accepted')}
-                              style={[styles.smallChip, { backgroundColor: c.successSoft }]}
-                            >
-                              <Text style={[styles.smallChipText, { color: c.success }]}>
-                                Accept
-                              </Text>
-                            </Pressable>
-                          )}
-                          <Pressable
-                            onPress={() => handleRelationDecision(rel.id, 'rejected')}
-                            style={[styles.smallChip, { backgroundColor: c.dangerSoft }]}
-                          >
-                            <Text style={[styles.smallChipText, { color: c.danger }]}>
-                              {rel.status === 'accepted' ? 'Remove Link' : 'Reject'}
-                            </Text>
-                          </Pressable>
-                        </View>
-                      </View>
-                    );
-                  })}
-              </View>
-            )}
-          </ScrollView>
-
-          <View style={[styles.footer, { borderTopColor: c.border }]}>
-            <Pressable
-              onPress={handleDeleteMemory}
-              style={[
-                styles.smallChip,
-                { backgroundColor: c.dangerSoft, paddingVertical: 10, paddingHorizontal: 14 },
-              ]}
-            >
-              <Ionicons name="trash-outline" size={15} color={c.danger} />
-              <Text style={[styles.smallChipText, { color: c.danger }]}>Delete Memory</Text>
-            </Pressable>
-
-            <Pressable
-              onPress={handleSave}
-              style={[styles.primaryBtn, { backgroundColor: c.accent }]}
-            >
-              <Text style={[styles.primaryBtnText, { color: c.accentText }]}>Save Changes</Text>
-            </Pressable>
-          </View>
-        </View>
+          )}
+        </ScrollView>
       </View>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
+  screen: {
     flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 16,
+    paddingTop: Platform.OS === 'android' ? 16 : 12,
   },
-  sheet: {
-    width: '100%',
-    maxWidth: 620,
-    maxHeight: '88%',
-    borderRadius: 22,
-    borderWidth: 1,
-    overflow: 'hidden',
-  },
-  header: {
+  topBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 20,
-    paddingBottom: 12,
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingVertical: 12,
   },
-  eyebrow: {
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 0.8,
+  topIconBtn: {
+    padding: 6,
   },
-  timestamp: {
+  centerPill: {
+    paddingVertical: 6,
+    paddingHorizontal: 14,
+    borderRadius: 999,
+  },
+  centerPillText: {
     fontSize: 12,
-    marginTop: 2,
+  },
+  overflowMenu: {
+    position: 'absolute',
+    top: 62,
+    right: 20,
+    borderRadius: 16,
+    borderWidth: 1,
+    paddingVertical: 6,
+    minWidth: 190,
+    zIndex: 30,
+  },
+  menuItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 11,
+    paddingHorizontal: 16,
+  },
+  menuText: {
+    fontSize: 14,
   },
   body: {
-    paddingHorizontal: 20,
-    paddingBottom: 20,
-    gap: 14,
+    paddingHorizontal: 24,
+    paddingTop: 12,
+    paddingBottom: 48,
+    gap: 20,
+    maxWidth: 580,
+    width: '100%',
+    alignSelf: 'center',
   },
-  card: {
-    padding: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-    gap: 6,
+  catWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
   },
-  cardTitle: {
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  field: {
-    gap: 6,
-  },
-  label: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  input: {
-    borderWidth: 1,
-    borderRadius: 12,
+  catPill: {
+    paddingVertical: 6,
     paddingHorizontal: 12,
+    borderRadius: 999,
+  },
+  catText: {
+    fontSize: 12,
+    textTransform: 'capitalize',
+  },
+  noticePill: {
     paddingVertical: 10,
-    fontSize: 14,
+    paddingHorizontal: 14,
+    borderRadius: 12,
   },
-  multiline: {
-    minHeight: 96,
-    textAlignVertical: 'top',
-    lineHeight: 21,
+  noticeText: {
+    fontSize: 13,
   },
-  bodySmall: {
+  titleBlock: {
+    gap: 6,
+  },
+  editorialTitle: {
+    fontSize: 30,
+    lineHeight: 36,
+    letterSpacing: -0.5,
+    padding: 0,
+  },
+  timestamp: {
+    fontSize: 13,
+  },
+  audioPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    paddingRight: 18,
+  },
+  playCircle: {
+    width: 40,
+    height: 40,
+    borderRadius: 99,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  miniWaveRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 3,
+    height: 28,
+  },
+  miniBar: {
+    width: 3,
+    borderRadius: 99,
+  },
+  audioDur: {
+    fontSize: 13,
+    fontVariant: ['tabular-nums'],
+  },
+  retryCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 14,
+    gap: 10,
+  },
+  retrySub: {
     fontSize: 13,
     lineHeight: 19,
   },
-  mutedSmall: {
-    fontSize: 12,
-  },
-  categoryWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  catChip: {
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    borderRadius: 999,
+  retryInput: {
     borderWidth: 1,
+    borderRadius: 12,
+    padding: 10,
+    fontSize: 14,
   },
-  catChipText: {
-    fontSize: 12,
-    fontWeight: '600',
-    textTransform: 'capitalize',
-  },
-  rowBetween: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  rowGap: {
+  retryBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-  },
-  smallChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingVertical: 6,
-    paddingHorizontal: 10,
+    alignSelf: 'flex-start',
+    paddingVertical: 9,
+    paddingHorizontal: 16,
     borderRadius: 999,
   },
-  smallChipText: {
-    fontSize: 12,
-    fontWeight: '600',
+  retryBtnText: {
+    fontSize: 13,
   },
-  footer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: 16,
-    paddingHorizontal: 20,
-    borderTopWidth: 1,
+  proseBody: {
+    fontSize: 17,
+    lineHeight: 28,
+    minHeight: 110,
+    textAlignVertical: 'top',
+    padding: 0,
   },
-  primaryBtn: {
-    paddingVertical: 10,
+  saveEditsPill: {
+    alignSelf: 'flex-start',
+    paddingVertical: 9,
     paddingHorizontal: 18,
     borderRadius: 999,
   },
-  primaryBtnText: {
+  saveEditsText: {
+    fontSize: 13,
+  },
+  originalNoteBox: {
+    borderLeftWidth: 2,
+    paddingLeft: 12,
+    gap: 3,
+  },
+  originalLabel: {
+    fontSize: 11,
+  },
+  originalText: {
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  foundSection: {
+    marginTop: 12,
+    gap: 10,
+  },
+  foundLabel: {
+    fontSize: 13,
+  },
+  foundCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+  },
+  foundCircle: {
+    width: 20,
+    height: 20,
+    borderRadius: 99,
+    borderWidth: 1.75,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  foundText: {
+    flex: 1,
     fontSize: 14,
-    fontWeight: '600',
+    lineHeight: 20,
+  },
+  relActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  circleAction: {
+    width: 32,
+    height: 32,
+    borderRadius: 99,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });
