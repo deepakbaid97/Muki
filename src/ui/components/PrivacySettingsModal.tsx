@@ -25,6 +25,7 @@ import {
   isWhisperNativeAvailable,
 } from '../../adapters/native/whisper-on-device';
 import { PrivacySettings, WhisperModelId } from '../../core/domain/types';
+import { AiLabsSettingsSection, eraseAllAiLabsTraces } from '../../features/ai-labs';
 import { useMuki } from '../context/MukiContext';
 
 export function PrivacySettingsModal() {
@@ -114,6 +115,7 @@ export function PrivacySettingsModal() {
       setConfirmWipe(true);
       return;
     }
+    await eraseAllAiLabsTraces();
     await service.wipeAllData();
     setConfirmWipe(false);
     setExportedPreview(null);
@@ -423,6 +425,14 @@ export function PrivacySettingsModal() {
                 />
               </View>
             </View>
+
+            {/* Isolated Experimental AI Labs (Kev / Jev / On-Device GGUF / Cloud LLM) */}
+            <AiLabsSettingsSection
+              theme={theme}
+              privacySettings={privacySettings}
+              onUpdatePrivacy={update}
+              onToast={showToast}
+            />
 
             {/* Sample Data Toggle */}
             <View style={[styles.card, { backgroundColor: c.bg, borderColor: c.border }]}>

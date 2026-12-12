@@ -1,0 +1,220 @@
+import { Directory, File, Paths } from 'expo-file-system';
+import { Platform } from 'react-native';
+import { buildClassificationPrompt, parseValidatedLlmJson } from './cloud-llm-adapter';
+import { validateCustomGgufUrl } from './security-policy';
+import { LlmClassificationSuggestion, OnDeviceLlmModelId } from './types';
+
+export interface OnDeviceLlmModelSpec {
+  readonly id: Exclude<OnDeviceLlmModelId, 'custom'>;
+  readonly label: string;
+  readonly sizeLabel: string;
+  readonly description: string;
+  readonly filename: string;
+  readonly url: string;
+}
+
+/**
+ * Curated free, open-weights quantized GGUF models for 100% offline on-phone experimentation.
+ */
+export const ON_DEVICE_LLM_MODELS: readonly OnDeviceLlmModelSpec[] = [
+  {
+    id: 'qwen2.5-0.5b',
+    label: 'Qwen 2.5 0.5B (Fastest)',
+    sizeLabel: '395 MB',
+    description: 'Tiny, fast on-device classifier for tasks, ideas, and implicit intent.',
+    filename: 'qwen2.5-0.5b-instruct-q4_k_m.gguf',
+    url: 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf',
+  },
+  {
+    id: 'gemma3-1b',
+    label: 'Gemma 3 1B (Balanced)',
+    sizeLabel: '720 MB',
+    description: 'Strong everyday understanding & cleaner titles on Pixel.',
+    filename: 'gemma-3-1b-it-Q4_K_M.gguf',
+    url: 'https://huggingface.co/bartowski/google_gemma-3-1b-it-GGUF/resolve/main/google_gemma-3-1b-it-Q4_K_M.gguf',
+  },
+  {
+    id: 'qwen2.5-1.5b',
+    label: 'Qwen 2.5 1.5B (Multilingual)',
+    sizeLabel: '985 MB',
+    description: 'Best offline accuracy for casual speech & Hinglish; uses more RAM.',
+    filename: 'qwen2.5-1.5b-instruct-q4_k_m.gguf',
+    url: 'https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf',
+  },
+];
+
+interface LlamaContextLike {
+  completion(options: {
+    messages: { role: string; content: string }[];
+    n_predict?: number;
+    temperature?: number;
+  }): Promise<{ text?: string }>;
+  release(): Promise<void>;
+}
+
+interface LlamaRnModuleLike {
+  initLlama(options: {
+    model: string;
+    n_ctx?: number;
+    n_threads?: number;
+  }): Promise<LlamaContextLike>;
+}
+
+let registeredRuntime: LlamaRnModuleLike | null = null;
+
+/**
+ * Optional runtime hook: plug in `llama.rn` (e.g. `registerOnDeviceLlmRuntime(require('llama.rn'))`)
+ * when you want native in-APK GGUF inference, without creating a hard Metro bundle dependency.
+ */
+export function registerOnDeviceLlmRuntime(runtime: LlamaRnModuleLike | null): void {
+  registeredRuntime = runtime;
+}
+
+function loadLlamaRn(): LlamaRnModuleLike | null {
+  if (Platform.OS === 'web') return null;
+  if (registeredRuntime) return registeredRuntime;
+  const g = globalThis as unknown as { __MUKI_LLAMA_RN__?: Partial<LlamaRnModuleLike> };
+  if (g.__MUKI_LLAMA_RN__ && typeof g.__MUKI_LLAMA_RN__.initLlama === 'function') {
+    return g.__MUKI_LLAMA_RN__ as LlamaRnModuleLike;
+  }
+  return null;
+}
+
+function getLabsModelsDir(): Directory {
+  const dir = new Directory(Paths.document, 'muki_labs_models');
+  if (!dir.exists) {
+    dir.create({ idempotent: true, intermediates: true });
+  }
+  return dir;
+}
+
+function getModelFilename(id: OnDeviceLlmModelId): string {
+  if (id === 'custom') return 'custom-labs-model.gguf';
+  const spec = ON_DEVICE_LLM_MODELS.find((m) => m.id === id) ?? ON_DEVICE_LLM_MODELS[0]!;
+  return spec.filename;
+}
+
+function getModelFile(id: OnDeviceLlmModelId): File {
+  return new File(getLabsModelsDir(), getModelFilename(id));
+}
+
+export function isOnDeviceLlmRuntimeAvailable(): boolean {
+  return loadLlamaRn() !== null;
+}
+
+export function isLabsModelDownloaded(id: OnDeviceLlmModelId): boolean {
+  try {
+    const f = getModelFile(id);
+    return f.exists && (f.size ?? 0) > 10_000_000;
+  } catch {
+    return false;
+  }
+}
+
+export async function downloadLabsModel(
+  id: OnDeviceLlmModelId,
+  customUrl?: string
+): Promise<{ ok: boolean; message: string }> {
+  try {
+    const url =
+      id === 'custom'
+        ? validateCustomGgufUrl(customUrl ?? '')
+        : (ON_DEVICE_LLM_MODELS.find((m) => m.id === id) ?? ON_DEVICE_LLM_MODELS[0]!).url;
+    const label =
+      id === 'custom'
+        ? 'Custom GGUF model'
+        : (ON_DEVICE_LLM_MODELS.find((m) => m.id === id) ?? ON_DEVICE_LLM_MODELS[0]!).label;
+
+    const target = getModelFile(id);
+    if (target.exists && (target.size ?? 0) > 10_000_000 && id !== 'custom') {
+      return { ok: true, message: `${label} is already ready offline.` };
+    }
+    if (target.exists) target.delete();
+
+    await File.downloadFileAsync(url, target, { idempotent: true });
+    if (!target.exists || (target.size ?? 0) < 10_000_000) {
+      if (target.exists) target.delete();
+      return { ok: false, message: 'Download incomplete. Check Wi-Fi and URL.' };
+    }
+    return { ok: true, message: `${label} downloaded and ready offline.` };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Model download failed.',
+    };
+  }
+}
+
+let cachedCtx: LlamaContextLike | null = null;
+let cachedId: OnDeviceLlmModelId | null = null;
+
+export async function deleteLabsModel(id: OnDeviceLlmModelId): Promise<void> {
+  try {
+    if (cachedId === id && cachedCtx) {
+      await cachedCtx.release().catch(() => {});
+      cachedCtx = null;
+      cachedId = null;
+    }
+    const f = getModelFile(id);
+    if (f.exists) f.delete();
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Zero-trace disk wipe of EVERY downloaded experimental GGUF model.
+ */
+export async function eraseAllLabsModels(): Promise<void> {
+  try {
+    if (cachedCtx) {
+      await cachedCtx.release().catch(() => {});
+      cachedCtx = null;
+      cachedId = null;
+    }
+    const dir = new Directory(Paths.document, 'muki_labs_models');
+    if (dir.exists) dir.delete();
+  } catch {
+    // ignore
+  }
+}
+
+export async function classifyWithOnDeviceLlm(
+  text: string,
+  modelId: OnDeviceLlmModelId
+): Promise<LlmClassificationSuggestion | null> {
+  const llama = loadLlamaRn();
+  if (!llama || !isLabsModelDownloaded(modelId)) return null;
+
+  try {
+    const file = getModelFile(modelId);
+    if (!cachedCtx || cachedId !== modelId) {
+      if (cachedCtx) {
+        await cachedCtx.release().catch(() => {});
+        cachedCtx = null;
+      }
+      cachedCtx = await llama.initLlama({
+        model: file.uri,
+        n_ctx: 1024,
+        n_threads: 4,
+      });
+      cachedId = modelId;
+    }
+
+    const res = await cachedCtx.completion({
+      messages: [
+        {
+          role: 'system',
+          content: 'You output strict compact JSON only. Never invent names or dates.',
+        },
+        { role: 'user', content: buildClassificationPrompt(text) },
+      ],
+      n_predict: 160,
+      temperature: 0.1,
+    });
+
+    return parseValidatedLlmJson(res.text ?? '');
+  } catch {
+    return null;
+  }
+}

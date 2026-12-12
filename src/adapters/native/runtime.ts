@@ -4,6 +4,12 @@ import { LocalNluExtractor } from '../../core/engines/local-nlu-extractor';
 import { MukiService } from '../../core/usecases/muki-service';
 import { ReminderItem } from '../../core/domain/types';
 import { NotificationPort } from '../../core/ports/interfaces';
+import {
+  DEFAULT_AI_LABS_CONFIG,
+  LabsExtractionProvider,
+  classifyWithOnDeviceLlm,
+  createAiLabsSecureVault,
+} from '../../features/ai-labs';
 import { OfflineTranscriptionProvider } from '../ai/provider-registry';
 import { createPlatformAudioVault } from './audio-vault';
 import { createPlatformRepository } from './create-repository';
@@ -96,7 +102,17 @@ export function createMukiRuntime(): MukiService {
       return Platform.OS === 'android' ? 'http://10.0.2.2:8787' : 'http://127.0.0.1:8787';
     },
   });
-  const extractionProvider = new LocalNluExtractor();
+  const baselineExtractor = new LocalNluExtractor();
+  const extractionProvider = new LabsExtractionProvider({
+    baseline: baselineExtractor,
+    getPrivacySettings: () => repo.getPrivacySettings(),
+    getLabsConfig: async () => {
+      const settings = await repo.getPrivacySettings();
+      return { ...DEFAULT_AI_LABS_CONFIG, ...(settings.aiLabs ?? {}) };
+    },
+    secureVault: createAiLabsSecureVault(),
+    onDeviceLlmClassify: classifyWithOnDeviceLlm,
+  });
 
   return new MukiService({
     repo,
