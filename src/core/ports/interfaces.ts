@@ -1,0 +1,145 @@
+import {
+  AudioAsset,
+  CommitmentRecord,
+  ExtractionResult,
+  Memory,
+  MemoryCategory,
+  MemoryRelation,
+  PersonEntity,
+  PrivacySettings,
+  ProcessingOrigin,
+  ProjectEntity,
+  ReminderItem,
+  SavedPlace,
+  TaskItem,
+} from '../domain/types';
+
+export interface ClockPort {
+  now(): Date;
+  nowIso(): string;
+}
+
+export interface IdGeneratorPort {
+  nextId(prefix: string): string;
+}
+
+export interface AudioVaultPort {
+  saveAudioBlob(input: {
+    memoryId: string;
+    uri: string;
+    mimeType: string;
+    durationMs: number;
+    sizeBytes: number;
+    waveformSamples: readonly number[];
+  }): Promise<AudioAsset>;
+  getAudioAsset(id: string): Promise<AudioAsset | null>;
+  deleteAudioFile(id: string): Promise<void>;
+  listAllAssets(): Promise<readonly AudioAsset[]>;
+  wipeAll(): Promise<void>;
+}
+
+export interface TranscriptionOutput {
+  readonly transcript: string;
+  readonly origin: ProcessingOrigin;
+  readonly confidence: number;
+}
+
+export interface TranscriptionProvider {
+  readonly id: string;
+  readonly origin: ProcessingOrigin;
+  isAvailable(): Promise<boolean>;
+  transcribe(asset: AudioAsset, hintText?: string): Promise<TranscriptionOutput>;
+}
+
+export interface ExtractionProvider {
+  readonly id: string;
+  readonly origin: ProcessingOrigin;
+  extract(input: {
+    text: string;
+    now: Date;
+    knownPeople: readonly string[];
+    knownProjects: readonly string[];
+    savedPlaces: readonly SavedPlace[];
+  }): Promise<ExtractionResult>;
+}
+
+export interface NotificationPort {
+  scheduleReminder(reminder: ReminderItem): Promise<string | null>;
+  cancelReminder(reminderId: string): Promise<void>;
+  cancelAll(): Promise<void>;
+}
+
+export interface GeofencePort {
+  registerPlaceReminder(reminder: ReminderItem, place: SavedPlace): Promise<void>;
+  unregisterPlaceReminder(reminderId: string): Promise<void>;
+  unregisterAll(): Promise<void>;
+  getActiveGeofenceCount(): Promise<number>;
+}
+
+export interface SecureVaultPort {
+  setSecret(key: string, value: string): Promise<void>;
+  getSecret(key: string): Promise<string | null>;
+  deleteSecret(key: string): Promise<void>;
+}
+
+export interface MukiRepository {
+  initialize(): Promise<void>;
+  getSchemaVersion(): Promise<number>;
+
+  // Memories
+  saveMemory(memory: Memory): Promise<void>;
+  getMemory(id: string): Promise<Memory | null>;
+  listMemories(options?: {
+    includeDemo?: boolean;
+    category?: MemoryCategory;
+    onlyNeedsReview?: boolean;
+    onlyUnprocessed?: boolean;
+  }): Promise<readonly Memory[]>;
+  deleteMemory(id: string): Promise<void>;
+
+  // Audio metadata
+  saveAudioAsset(asset: AudioAsset): Promise<void>;
+  getAudioAsset(id: string): Promise<AudioAsset | null>;
+  listAudioAssets(): Promise<readonly AudioAsset[]>;
+  markAudioDeleted(id: string, deletedAt: string): Promise<void>;
+
+  // Relations
+  saveRelation(relation: MemoryRelation): Promise<void>;
+  getRelation(id: string): Promise<MemoryRelation | null>;
+  listRelationsForMemory(memoryId: string): Promise<readonly MemoryRelation[]>;
+  listAllRelations(): Promise<readonly MemoryRelation[]>;
+  deleteRelation(id: string): Promise<void>;
+
+  // Tasks
+  saveTask(task: TaskItem): Promise<void>;
+  getTask(id: string): Promise<TaskItem | null>;
+  listTasks(options?: { includeDemo?: boolean }): Promise<readonly TaskItem[]>;
+  deleteTask(id: string): Promise<void>;
+
+  // Reminders
+  saveReminder(reminder: ReminderItem): Promise<void>;
+  getReminder(id: string): Promise<ReminderItem | null>;
+  listReminders(options?: { includeDemo?: boolean }): Promise<readonly ReminderItem[]>;
+  deleteReminder(id: string): Promise<void>;
+
+  // Saved Places
+  savePlace(place: SavedPlace): Promise<void>;
+  getPlace(id: string): Promise<SavedPlace | null>;
+  listPlaces(): Promise<readonly SavedPlace[]>;
+  deletePlace(id: string): Promise<void>;
+
+  // People & Projects & Commitments
+  savePerson(person: PersonEntity): Promise<void>;
+  listPeople(options?: { includeDemo?: boolean }): Promise<readonly PersonEntity[]>;
+  saveProject(project: ProjectEntity): Promise<void>;
+  listProjects(options?: { includeDemo?: boolean }): Promise<readonly ProjectEntity[]>;
+  saveCommitment(commitment: CommitmentRecord): Promise<void>;
+  listCommitments(options?: { includeDemo?: boolean }): Promise<readonly CommitmentRecord[]>;
+
+  // Privacy Settings
+  getPrivacySettings(): Promise<PrivacySettings>;
+  savePrivacySettings(settings: PrivacySettings): Promise<void>;
+
+  // Full wipe
+  wipeAllData(): Promise<void>;
+}

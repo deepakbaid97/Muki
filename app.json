@@ -1,17 +1,25 @@
 {
   "expo": {
     "name": "Muki",
-    "slug": "Muki",
+    "slug": "muki",
+    "scheme": "muki",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "ios": {
-      "supportsTablet": true
+      "bundleIdentifier": "app.muki.assistant",
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "Muki records voice notes only when you explicitly start voice capture. Your audio stays on your device.",
+        "NSLocationWhenInUseUsageDescription": "Muki uses your location only to trigger location-based reminders you explicitly create.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "Optional: allows Muki to deliver location reminders you explicitly enabled when arriving at or leaving saved places."
+      }
     },
     "android": {
+      "package": "app.muki.assistant",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#F7F5F0",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -19,7 +27,34 @@
       "predictiveBackGestureEnabled": false
     },
     "web": {
+      "bundler": "metro",
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "plugins": [
+      "expo-sqlite",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Muki records audio only when you tap to capture a voice note."
+        }
+      ],
+      "expo-secure-store",
+      "expo-notifications",
+      "expo-font",
+      "expo-asset",
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Muki uses the microphone only when you explicitly capture a voice thought.",
+          "speechRecognitionPermission": "Muki transcribes your voice thoughts privately on your device.",
+          "androidSpeechServicePackages": [
+            "com.google.android.as",
+            "com.google.android.tts",
+            "com.google.android.googlequicksearchbox"
+          ]
+        }
+      ],
+      "./plugins/withWindowsCmakeFix.cjs"
+    ]
   }
 }

@@ -1,0 +1,116 @@
+import { Memory, SearchHit } from '../domain/types';
+import {
+  charTrigrams,
+  contentTokens,
+  cosineSimilarity,
+  extractConceptVector,
+  jaccardSets,
+  lightStem,
+} from './text-utils';
+
+/**
+ * 100% offline Hybrid Semantic + Lexical Search Engine.
+ * Combines BM25-weighted stemmed token matching, character trigram fuzzy overlap,
+ * and semantic concept vector cosine similarity.
+ */
+export class HybridSearchEngine {
+  search(query: string, memories: readonly Memory[], limit: number = 12): SearchHit[] {
+    const cleanQuery = query.trim();
+    if (!cleanQuery || memories.length === 0) return [];
+
+    const queryTokens = contentTokens(cleanQuery);
+    const queryStems = queryTokens.map(lightStem);
+    const queryConcepts = extractConceptVector(cleanQuery);
+    const queryTrigrams = charTrigrams(cleanQuery);
+
+    // Precompute document frequencies for BM25-style IDF weighting
+    const docFreq = new Map<string, number>();
+    const docTokenSets = memories.map((m) => {
+      const fullText = `${m.title} ${m.content} ${m.aiSummary ?? ''} ${m.aiKeywords.join(' ')} ${m.category}`;
+      const tokens = contentTokens(fullText);
+      const stems = new Set(tokens.map(lightStem));
+      for (const s of stems) {
+        docFreq.set(s, (docFreq.get(s) ?? 0) + 1);
+      }
+      return { memory: m, fullText, stems, rawLower: fullText.toLowerCase() };
+    });
+
+    const N = memories.length;
+    const hits: SearchHit[] = [];
+
+    for (const doc of docTokenSets) {
+      // 1. Lexical BM25-style score
+      let lexicalScore = 0;
+      const matchedTerms: string[] = [];
+      for (let i = 0; i < queryStems.length; i++) {
+        const stem = queryStems[i]!;
+        const raw = queryTokens[i]!;
+        const exactSubstr = doc.rawLower.includes(raw);
+        const stemMatch = doc.stems.has(stem);
+        if (exactSubstr || stemMatch) {
+          const df = docFreq.get(stem) ?? 1;
+          const idf = Math.log(1 + (N - df + 0.5) / (df + 0.5));
+          lexicalScore += (exactSubstr ? 1.25 : 1.0) * Math.max(0.4, idf);
+          if (!matchedTerms.includes(raw)) matchedTerms.push(raw);
+        }
+      }
+      const normalizedLexical =
+        queryStems.length > 0 ? Math.min(1, lexicalScore / (queryStems.length * 1.4)) : 0;
+
+      // 2. Semantic concept vector cosine similarity
+      const docConcepts = extractConceptVector(doc.fullText);
+      const semanticScore = cosineSimilarity(queryConcepts, docConcepts);
+
+      // 3. Fuzzy character trigram overlap (handles typos / partial phrases)
+      const docTrigrams = charTrigrams(`${doc.memory.title} ${doc.memory.content}`);
+      const fuzzyScore = jaccardSets(queryTrigrams, docTrigrams);
+
+      // 4. Category hint bonus ("idea about...", "decision about...", "promised...")
+      let categoryBonus = 0;
+      const qLower = cleanQuery.toLowerCase();
+      if (/\bidea\b/.test(qLower) && doc.memory.category === 'idea') categoryBonus = 0.12;
+      else if (/\bdecid|decision\b/.test(qLower) && doc.memory.category === 'decision') categoryBonus = 0.12;
+      else if (/\bpromis|commit\b/.test(qLower) && doc.memory.category === 'commitment') categoryBonus = 0.12;
+      else if (/\btask\b/.test(qLower) && doc.memory.category === 'task') categoryBonus = 0.08;
+
+      const combinedScore =
+        normalizedLexical * 0.55 +
+        semanticScore * 0.38 +
+        fuzzyScore * 0.15 +
+        categoryBonus;
+
+      if (combinedScore >= 0.14 || matchedTerms.length > 0) {
+        const matchMode: SearchHit['matchMode'] =
+          normalizedLexical > 0.05 && semanticScore > 0.15
+            ? 'hybrid'
+            : semanticScore > normalizedLexical
+              ? 'semantic'
+              : 'keyword';
+
+        hits.push({
+          memory: doc.memory,
+          score: Number(combinedScore.toFixed(4)),
+          matchedTerms,
+          matchMode,
+          snippet: this.buildSnippet(doc.memory.content, matchedTerms),
+        });
+      }
+    }
+
+    return hits.sort((a, b) => b.score - a.score).slice(0, limit);
+  }
+
+  private buildSnippet(content: string, matchedTerms: readonly string[]): string {
+    if (content.length <= 160) return content;
+    const lower = content.toLowerCase();
+    for (const term of matchedTerms) {
+      const idx = lower.indexOf(term.toLowerCase());
+      if (idx >= 0) {
+        const start = Math.max(0, idx - 50);
+        const end = Math.min(content.length, idx + 110);
+        return `${start > 0 ? '...' : ''}${content.slice(start, end).trim()}${end < content.length ? '...' : ''}`;
+      }
+    }
+    return `${content.slice(0, 157)}...`;
+  }
+}
