@@ -1,6 +1,7 @@
-import React from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import * as SplashScreen from 'expo-splash-screen';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useFonts } from 'expo-font';
@@ -23,7 +24,16 @@ import { QuickCaptureOverlay } from './src/ui/components/QuickCaptureOverlay';
 import { MemoryDetailModal } from './src/ui/components/MemoryDetailModal';
 import { ReviewSheetModal } from './src/ui/components/ReviewSheetModal';
 import { PrivacySettingsModal } from './src/ui/components/PrivacySettingsModal';
+import { BrandedSplashOverlay } from './src/ui/components/BrandedSplashOverlay';
 import { CARD_SHADOW } from './src/ui/theme/tokens';
+
+// Keep native splash visible until fonts and Muki's local database are ready.
+SplashScreen.preventAutoHideAsync().catch(() => {});
+try {
+  SplashScreen.setOptions({ duration: 300, fade: true });
+} catch {
+  // Web or older runtime without setOptions
+}
 
 const NAV_ITEMS: {
   id: ActiveTab;
@@ -36,7 +46,7 @@ const NAV_ITEMS: {
   { id: 'week', label: 'Week', icon: 'calendar-outline', activeIcon: 'calendar' },
 ];
 
-function MukiShell() {
+function MukiShell({ fontsReady }: { readonly fontsReady: boolean }) {
   const {
     ready,
     theme,
@@ -47,123 +57,129 @@ function MukiShell() {
   } = useMuki();
   const insets = useSafeAreaInsets();
 
+  const appReady = ready && fontsReady;
+
+  useEffect(() => {
+    if (appReady) {
+      SplashScreen.hideAsync().catch(() => {});
+    }
+  }, [appReady]);
+
   const c = theme.colors;
   const f = theme.fonts;
-
-  if (!ready) {
-    return (
-      <View style={[styles.loader, { backgroundColor: c.bg }]}>
-        <ActivityIndicator size="small" color={c.accent} />
-      </View>
-    );
-  }
 
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: c.bg }]}>
       <StatusBar style={theme.isDark ? 'light' : 'dark'} />
 
-      {/* Main Content */}
-      <View style={{ flex: 1 }}>
-        {activeTab === 'now' && <NowScreen />}
-        {activeTab === 'vault' && <VaultScreen />}
-        {activeTab === 'week' && <WeekScreen />}
-      </View>
-
-      {/* Quiet Toast */}
-      {toastMessage && (
-        <View
-          pointerEvents="none"
-          style={[
-            styles.toast,
-            {
-              backgroundColor: c.textPrimary,
-              bottom: Math.max(insets.bottom, 16) + 84,
-            },
-          ]}
-        >
-          <Text style={[styles.toastText, { color: c.bg, fontFamily: f.sansMedium }]}>
-            {toastMessage}
-          </Text>
-        </View>
-      )}
-
-      {/* Balanced Floating Bottom Bar: Symmetrical 3-Tab Pill + Dedicated Thumb Mic Orb */}
-      <View
-        pointerEvents="box-none"
-        style={[
-          styles.dockOuter,
-          { bottom: Math.max(insets.bottom + 8, 18) },
-        ]}
-      >
-        <View style={styles.dockRow}>
-          <View
-            style={[
-              styles.navPill,
-              CARD_SHADOW,
-              { backgroundColor: c.surface, borderColor: c.border },
-            ]}
-          >
-            {NAV_ITEMS.map((item) => {
-              const active = activeTab === item.id;
-              return (
-                <Pressable
-                  key={item.id}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: active }}
-                  onPress={() => setActiveTab(item.id)}
-                  style={[
-                    styles.navTab,
-                    active && { backgroundColor: c.accentSoft },
-                  ]}
-                >
-                  <Ionicons
-                    name={active ? item.activeIcon : item.icon}
-                    size={18}
-                    color={active ? c.accent : c.textSecondary}
-                  />
-                  <Text
-                    style={[
-                      styles.navLabel,
-                      {
-                        color: active ? c.accent : c.textSecondary,
-                        fontFamily: active ? f.sansSemiBold : f.sansMedium,
-                      },
-                    ]}
-                  >
-                    {item.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
+      {ready && (
+        <>
+          {/* Main Content */}
+          <View style={{ flex: 1 }}>
+            {activeTab === 'now' && <NowScreen />}
+            {activeTab === 'vault' && <VaultScreen />}
+            {activeTab === 'week' && <WeekScreen />}
           </View>
 
-          {/* Standalone Tactile Voice Capture Orb (Tap = Voice, Long-Press = Type) */}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Capture voice thought. Long press to type."
-            onPress={() => openCapture('voice')}
-            onLongPress={() => openCapture('text')}
+          {/* Quiet Toast */}
+          {toastMessage && (
+            <View
+              pointerEvents="none"
+              style={[
+                styles.toast,
+                {
+                  backgroundColor: c.textPrimary,
+                  bottom: Math.max(insets.bottom, 16) + 84,
+                },
+              ]}
+            >
+              <Text style={[styles.toastText, { color: c.bg, fontFamily: f.sansMedium }]}>
+                {toastMessage}
+              </Text>
+            </View>
+          )}
+
+          {/* Balanced Floating Bottom Bar: Symmetrical 3-Tab Pill + Dedicated Thumb Mic Orb */}
+          <View
+            pointerEvents="box-none"
             style={[
-              styles.micOrb,
-              { backgroundColor: c.accent, shadowColor: '#000' },
+              styles.dockOuter,
+              { bottom: Math.max(insets.bottom + 8, 18) },
             ]}
           >
-            <Ionicons name="mic-outline" size={24} color={c.accentText} />
-          </Pressable>
-        </View>
-      </View>
+            <View style={styles.dockRow}>
+              <View
+                style={[
+                  styles.navPill,
+                  CARD_SHADOW,
+                  { backgroundColor: c.surface, borderColor: c.border },
+                ]}
+              >
+                {NAV_ITEMS.map((item) => {
+                  const active = activeTab === item.id;
+                  return (
+                    <Pressable
+                      key={item.id}
+                      accessibilityRole="tab"
+                      accessibilityState={{ selected: active }}
+                      onPress={() => setActiveTab(item.id)}
+                      style={[
+                        styles.navTab,
+                        active && { backgroundColor: c.accentSoft },
+                      ]}
+                    >
+                      <Ionicons
+                        name={active ? item.activeIcon : item.icon}
+                        size={18}
+                        color={active ? c.accent : c.textSecondary}
+                      />
+                      <Text
+                        style={[
+                          styles.navLabel,
+                          {
+                            color: active ? c.accent : c.textSecondary,
+                            fontFamily: active ? f.sansSemiBold : f.sansMedium,
+                          },
+                        ]}
+                      >
+                        {item.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
 
-      {/* Serene Global Overlays */}
-      <QuickCaptureOverlay />
-      <MemoryDetailModal />
-      <ReviewSheetModal />
-      <PrivacySettingsModal />
+              {/* Standalone Tactile Voice Capture Orb (Tap = Voice, Long-Press = Type) */}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Capture voice thought. Long press to type."
+                onPress={() => openCapture('voice')}
+                onLongPress={() => openCapture('text')}
+                style={[
+                  styles.micOrb,
+                  { backgroundColor: c.accent, shadowColor: '#000' },
+                ]}
+              >
+                <Ionicons name="mic-outline" size={24} color={c.accentText} />
+              </Pressable>
+            </View>
+          </View>
+
+          {/* Serene Global Overlays */}
+          <QuickCaptureOverlay />
+          <MemoryDetailModal />
+          <ReviewSheetModal />
+          <PrivacySettingsModal />
+        </>
+      )}
+
+      <BrandedSplashOverlay appReady={appReady} theme={theme} />
     </SafeAreaView>
   );
 }
 
 export default function App() {
-  useFonts({
+  const [fontsLoaded, fontError] = useFonts({
     Newsreader_400Regular,
     Newsreader_500Medium,
     Newsreader_600SemiBold,
@@ -173,10 +189,12 @@ export default function App() {
     PlusJakartaSans_700Bold,
   });
 
+  const fontsReady = fontsLoaded || Boolean(fontError);
+
   return (
     <SafeAreaProvider>
       <MukiProvider>
-        <MukiShell />
+        <MukiShell fontsReady={fontsReady} />
       </MukiProvider>
     </SafeAreaProvider>
   );
@@ -185,11 +203,6 @@ export default function App() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-  },
-  loader: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   toast: {
     position: 'absolute',

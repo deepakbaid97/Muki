@@ -19,7 +19,7 @@
     "android": {
       "package": "app.muki.assistant",
       "adaptiveIcon": {
-        "backgroundColor": "#F7F5F0",
+        "backgroundColor": "#FCF9F0",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -57,7 +57,20 @@
       "./plugins/withWindowsCmakeFix.cjs",
       "./plugins/withPixelQuickCapture.cjs",
       "./plugins/withFloatingVoiceOverlay.cjs",
-      "llama.rn"
+      "llama.rn",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#FCF9F0",
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 220,
+          "resizeMode": "contain",
+          "dark": {
+            "image": "./assets/splash-icon-dark.png",
+            "backgroundColor": "#121210"
+          }
+        }
+      ]
     ]
   }
 }
