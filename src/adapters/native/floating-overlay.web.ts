@@ -50,6 +50,8 @@ export async function acknowledgePendingOverlayCapture(): Promise<boolean> {
   return false;
 }
 
+export async function clearPendingOverlayCaptures(): Promise<void> {}
+
 export async function drainPendingOverlayCaptures(): Promise<number> {
   return 0;
 }

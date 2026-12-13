@@ -77,7 +77,8 @@ export function isEmbeddingModelDownloaded(id: ActiveSemanticModelId): boolean {
 }
 
 export async function downloadEmbeddingModel(
-  id: ActiveSemanticModelId
+  id: ActiveSemanticModelId,
+  onProgress?: (percent: number | null) => void
 ): Promise<{ ok: boolean; message: string }> {
   const spec = getEmbeddingModelSpec(id);
   try {
@@ -88,7 +89,18 @@ export async function downloadEmbeddingModel(
     }
     if (target.exists) target.delete();
 
-    await File.downloadFileAsync(spec.url, target, { idempotent: true });
+    await File.downloadFileAsync(spec.url, target, {
+      idempotent: true,
+      onProgress: onProgress
+        ? ({ bytesWritten, totalBytes }) => {
+            if (totalBytes > 0) {
+              onProgress(Math.min(100, Math.round((bytesWritten / totalBytes) * 100)));
+            } else {
+              onProgress(null);
+            }
+          }
+        : undefined,
+    });
     if (!target.exists || (target.size ?? 0) < spec.minValidFileBytes) {
       if (target.exists) target.delete();
       return { ok: false, message: 'Download was incomplete. Check Wi-Fi and try again.' };

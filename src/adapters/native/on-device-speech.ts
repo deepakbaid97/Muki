@@ -76,7 +76,7 @@ export async function downloadOfflineSpeechPack(
   if (!mod) {
     return {
       ok: false,
-      message: 'On-device speech module is available in the standalone Pixel app (not Expo Go).',
+      message: 'On-device speech module is available in the standalone mobile app (not Expo Go).',
     };
   }
   if (Platform.OS !== 'android') {

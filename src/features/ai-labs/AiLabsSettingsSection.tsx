@@ -85,7 +85,9 @@ export function AiLabsSettingsSection({
   const [cloudModelDraft, setCloudModelDraft] = useState(labs.cloudLlmModel);
   const [cloudKeyDraft, setCloudKeyDraft] = useState('');
 
+  const [expanded, setExpanded] = useState(labs.enabled);
   const [downloadingId, setDownloadingId] = useState<OnDeviceLlmModelId | null>(null);
+  const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [, setTick] = useState(0);
 
@@ -146,23 +148,48 @@ export function AiLabsSettingsSection({
 
   return (
     <View style={[styles.card, { backgroundColor: c.bg, borderColor: c.border }]}>
-      {/* Master Kill-Switch */}
-      <View style={styles.rowBetween}>
-        <View style={{ flex: 1 }}>
+      {/* Collapsible Advanced Drawer Header */}
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => setExpanded((prev) => !prev)}
+        style={styles.rowBetween}
+      >
+        <View style={{ flex: 1, gap: 2 }}>
           <Text style={[styles.cardTitle, { color: c.textPrimary }]}>
-            AI Labs · Experimental Classification
+            Advanced · Experimental AI Labs
           </Text>
           <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
-            Isolated sandbox for Kev/Jev decision models, on-device GGUF models, or temporary API keys. Turn off anytime with zero core impact.
+            {labs.enabled
+              ? `Active (${MODE_OPTIONS.find((m) => m.id === labs.mode)?.label ?? labs.mode})`
+              : 'Optional developer sandbox for local GGUF or BYOK classification.'}
           </Text>
         </View>
-        <Switch
-          value={labs.enabled}
-          onValueChange={(val) =>
-            updateLabs({ enabled: val, mode: val && labs.mode === 'off' ? 'kev-local' : labs.mode })
-          }
+        <Ionicons
+          name={expanded ? 'chevron-up' : 'chevron-down'}
+          size={18}
+          color={c.textSecondary}
         />
-      </View>
+      </Pressable>
+
+      {expanded && (
+        <View style={{ gap: 12, marginTop: 4 }}>
+          {/* Master Kill-Switch */}
+          <View style={styles.rowBetween}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.subTitle, { color: c.textPrimary }]}>
+                Enable AI Labs
+              </Text>
+              <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
+                Isolated sandbox for Kev/Jev decision models, on-device GGUF models, or temporary API keys. Turn off anytime with zero core impact.
+              </Text>
+            </View>
+            <Switch
+              value={labs.enabled}
+              onValueChange={(val) =>
+                updateLabs({ enabled: val, mode: val && labs.mode === 'off' ? 'kev-local' : labs.mode })
+              }
+            />
+          </View>
 
       {labs.enabled && (
         <View style={{ gap: 12, marginTop: 4 }}>
@@ -361,7 +388,7 @@ export function AiLabsSettingsSection({
             </View>
           )}
 
-          {/* MODE 3: On-Device GGUF Small LLM (100% Free & Offline on Pixel) */}
+          {/* MODE 3: On-Device GGUF Small LLM (100% Free & Offline) */}
           {labs.mode === 'on-device-llm' && (
             <View style={[styles.subCard, { backgroundColor: c.surface, borderColor: c.border }]}>
               <Text style={[styles.subTitle, { color: c.textPrimary }]}>
@@ -377,7 +404,7 @@ export function AiLabsSettingsSection({
                 ]}
               >
                 {isOnDeviceLlmRuntimeAvailable()
-                  ? 'On-device GGUF engine ready (llama.rn) · runs 100% offline on your phone.'
+                  ? 'On-device GGUF engine ready (llama.rn) · runs 100% offline. Large downloads (395–985 MB) — Wi-Fi recommended.'
                   : 'On-device GGUF engine (llama.rn) is not available in this runtime — models will download only and fall back to built-in rules.'}
               </Text>
 
@@ -454,9 +481,16 @@ export function AiLabsSettingsSection({
                         disabled={downloadingId !== null}
                         onPress={async () => {
                           setDownloadingId(m.id);
-                          setStatusMsg(`Downloading ${m.label} (${m.sizeLabel})…`);
-                          const res = await downloadLabsModel(m.id);
+                          setDownloadPercent(0);
+                          setStatusMsg(`Downloading ${m.label} (${m.sizeLabel}) over HTTPS…`);
+                          const res = await downloadLabsModel(m.id, undefined, (pct) => {
+                            setDownloadPercent(pct);
+                            if (pct !== null) {
+                              setStatusMsg(`Downloading ${m.label} (${m.sizeLabel}) · ${pct}%`);
+                            }
+                          });
                           setDownloadingId(null);
+                          setDownloadPercent(null);
                           setTick((t) => t + 1);
                           setStatusMsg(res.message);
                           if (res.ok) await updateLabs({ onDeviceModelId: m.id });
@@ -464,7 +498,13 @@ export function AiLabsSettingsSection({
                         style={[styles.miniBtn, { backgroundColor: c.accentSoft }]}
                       >
                         {busy ? (
-                          <ActivityIndicator size="small" color={c.accent} />
+                          downloadPercent !== null ? (
+                            <Text style={[styles.miniBtnText, { color: c.accent }]}>
+                              {downloadPercent}%
+                            </Text>
+                          ) : (
+                            <ActivityIndicator size="small" color={c.accent} />
+                          )
                         ) : (
                           <Text style={[styles.miniBtnText, { color: c.accent }]}>Download</Text>
                         )}
@@ -499,9 +539,16 @@ export function AiLabsSettingsSection({
                         try {
                           const valid = validateCustomGgufUrl(customGgufDraft);
                           setDownloadingId('custom');
+                          setDownloadPercent(0);
                           setStatusMsg('Downloading custom GGUF model…');
-                          const res = await downloadLabsModel('custom', valid);
+                          const res = await downloadLabsModel('custom', valid, (pct) => {
+                            setDownloadPercent(pct);
+                            if (pct !== null) {
+                              setStatusMsg(`Downloading custom GGUF model · ${pct}%`);
+                            }
+                          });
                           setDownloadingId(null);
+                          setDownloadPercent(null);
                           setTick((t) => t + 1);
                           setStatusMsg(res.message);
                           if (res.ok) {
@@ -512,6 +559,7 @@ export function AiLabsSettingsSection({
                           }
                         } catch (err) {
                           setDownloadingId(null);
+                          setDownloadPercent(null);
                           setStatusMsg(err instanceof Error ? err.message : 'Invalid URL');
                         }
                       }}
@@ -660,6 +708,8 @@ export function AiLabsSettingsSection({
               Erase All Labs Keys & Downloaded Models (Zero Trace)
             </Text>
           </Pressable>
+        </View>
+      )}
         </View>
       )}
     </View>

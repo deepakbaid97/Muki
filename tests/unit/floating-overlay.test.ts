@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  clearPendingOverlayCaptures,
   drainPendingOverlayCaptures,
   getFloatingOverlayState,
   NativeFloatingOverlayModuleLike,
@@ -140,5 +141,16 @@ describe('Floating Voice Badge Overlay Adapter', () => {
       running: false,
       recording: false,
     });
+  });
+
+  it('stops overlay and acknowledges all queued captures on full data wipe', async () => {
+    const { mod, queue, acked } = createFakeNativeModule([SAMPLE_CAPTURE_1, SAMPLE_CAPTURE_2]);
+    const stopSpy = vi.spyOn(mod, 'stopOverlay');
+
+    await clearPendingOverlayCaptures(mod);
+
+    expect(stopSpy).toHaveBeenCalledTimes(1);
+    expect(acked).toEqual(['ovl_1001', 'ovl_1002']);
+    expect(queue).toHaveLength(0);
   });
 });

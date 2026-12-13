@@ -48,11 +48,16 @@ export function isWhisperModelDownloaded(): boolean {
   return false;
 }
 
-export async function downloadWhisperModel(): Promise<{ ok: boolean; message: string }> {
+export async function downloadWhisperModel(
+  _id?: WhisperModelId,
+  _onProgress?: (percent: number | null) => void
+): Promise<{ ok: boolean; message: string }> {
   return { ok: false, message: 'On-device Whisper runs in the native Android/iOS app.' };
 }
 
 export async function deleteWhisperModel(): Promise<void> {}
+
+export async function eraseAllWhisperModels(): Promise<void> {}
 
 export async function transcribeAudioWithOnDeviceWhisper(): Promise<null> {
   return null;

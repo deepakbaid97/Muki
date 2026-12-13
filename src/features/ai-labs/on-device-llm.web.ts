@@ -22,7 +22,7 @@ export const ON_DEVICE_LLM_MODELS: readonly OnDeviceLlmModelSpec[] = [
     id: 'gemma3-1b',
     label: 'Gemma 3 1B (Balanced)',
     sizeLabel: '720 MB',
-    description: 'Strong everyday understanding & cleaner titles on Pixel.',
+    description: 'Strong everyday understanding & cleaner titles on-device.',
     filename: 'gemma-3-1b-it-Q4_K_M.gguf',
     url: 'https://huggingface.co/bartowski/google_gemma-3-1b-it-GGUF/resolve/main/google_gemma-3-1b-it-Q4_K_M.gguf',
   },
@@ -46,7 +46,11 @@ export function isLabsModelDownloaded(): boolean {
   return false;
 }
 
-export async function downloadLabsModel(): Promise<{ ok: boolean; message: string }> {
+export async function downloadLabsModel(
+  _id?: OnDeviceLlmModelId,
+  _customUrl?: string,
+  _onProgress?: (percent: number | null) => void
+): Promise<{ ok: boolean; message: string }> {
   return { ok: false, message: 'On-device GGUF models run in the native Android/iOS app.' };
 }
 

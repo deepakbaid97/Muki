@@ -23,8 +23,59 @@ import {
   SystemClock,
 } from './test-adapters';
 
+import { REMINDER_CHANNEL_ID, reminderNotificationId } from './notification-helpers';
+
+export { REMINDER_CHANNEL_ID, reminderNotificationId } from './notification-helpers';
+
+let notificationHandlerConfigured = false;
+
+function ensureNotificationHandlerConfigured(): void {
+  if (Platform.OS === 'web' || notificationHandlerConfigured) return;
+  notificationHandlerConfigured = true;
+  try {
+    Notifications.setNotificationHandler({
+      handleNotification: async () => ({
+        shouldShowBanner: true,
+        shouldShowList: true,
+        shouldPlaySound: true,
+        shouldSetBadge: false,
+      }),
+    });
+  } catch {
+    // Ignore in environments without native notifications module
+  }
+}
+
+export async function ensureNotificationPermissionAsync(): Promise<boolean> {
+  if (Platform.OS === 'web') return false;
+  try {
+    const { status } = await Notifications.getPermissionsAsync();
+    if (status === 'granted') return true;
+    const req = await Notifications.requestPermissionsAsync();
+    return req.status === 'granted';
+  } catch {
+    return false;
+  }
+}
+
 class ExpoNotificationAdapter implements NotificationPort {
-  private scheduledIds = new Map<string, string>();
+  private channelReady = false;
+
+  private async ensureAndroidChannel(): Promise<void> {
+    if (Platform.OS !== 'android' || this.channelReady) return;
+    try {
+      await Notifications.setNotificationChannelAsync(REMINDER_CHANNEL_ID, {
+        name: 'Muki Reminders',
+        description: 'Time-based reminders created from your captured thoughts.',
+        importance: Notifications.AndroidImportance.HIGH,
+        vibrationPattern: [0, 200, 120, 200],
+        lightColor: '#234C5A',
+      });
+      this.channelReady = true;
+    } catch {
+      // Ignore if channel registration fails
+    }
+  }
 
   async scheduleReminder(reminder: ReminderItem): Promise<string | null> {
     if (Platform.OS === 'web' || !reminder.triggerAt) return null;
@@ -33,22 +84,28 @@ class ExpoNotificationAdapter implements NotificationPort {
       if (Number.isNaN(targetDate.getTime()) || targetDate.getTime() <= Date.now()) {
         return null;
       }
-      const { status } = await Notifications.getPermissionsAsync();
-      if (status !== 'granted') {
-        const req = await Notifications.requestPermissionsAsync();
-        if (req.status !== 'granted') return null;
-      }
+      ensureNotificationHandlerConfigured();
+      const granted = await ensureNotificationPermissionAsync();
+      if (!granted) return null;
+      await this.ensureAndroidChannel();
+
+      const identifier = reminderNotificationId(reminder.id);
+      // Cancel any prior schedule for this reminder ID before re-scheduling
+      await Notifications.cancelScheduledNotificationAsync(identifier).catch(() => {});
+
       const notifId = await Notifications.scheduleNotificationAsync({
+        identifier,
         content: {
           title: 'Muki Reminder',
           body: reminder.title,
+          sound: 'default',
         },
         trigger: {
           type: Notifications.SchedulableTriggerInputTypes.DATE,
           date: targetDate,
+          channelId: Platform.OS === 'android' ? REMINDER_CHANNEL_ID : undefined,
         },
       });
-      this.scheduledIds.set(reminder.id, notifId);
       return notifId;
     } catch {
       return null;
@@ -56,11 +113,11 @@ class ExpoNotificationAdapter implements NotificationPort {
   }
 
   async cancelReminder(reminderId: string): Promise<void> {
-    const notifId = this.scheduledIds.get(reminderId);
-    if (!notifId || Platform.OS === 'web') return;
+    if (Platform.OS === 'web') return;
     try {
-      await Notifications.cancelScheduledNotificationAsync(notifId);
-      this.scheduledIds.delete(reminderId);
+      await Notifications.cancelScheduledNotificationAsync(
+        reminderNotificationId(reminderId)
+      );
     } catch {
       // Ignore cancellation errors gracefully
     }
@@ -70,7 +127,6 @@ class ExpoNotificationAdapter implements NotificationPort {
     if (Platform.OS === 'web') return;
     try {
       await Notifications.cancelAllScheduledNotificationsAsync();
-      this.scheduledIds.clear();
     } catch {
       // Ignore gracefully
     }

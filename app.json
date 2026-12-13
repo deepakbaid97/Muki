@@ -70,7 +70,8 @@
             "backgroundColor": "#121210"
           }
         }
-      ]
+      ],
+      "expo-sharing"
     ]
   }
 }

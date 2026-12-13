@@ -23,10 +23,13 @@ import {
   isEmbeddingNativeAvailable,
 } from '../../adapters/native/on-device-embeddings';
 import {
+  clearPendingOverlayCaptures,
   requestFloatingOverlayPermission,
   startFloatingOverlay,
   stopFloatingOverlay,
 } from '../../adapters/native/floating-overlay';
+import { exportJsonBackupFile } from '../../adapters/native/backup-export';
+import { ensureNotificationPermissionAsync } from '../../adapters/native/runtime';
 import {
   downloadOfflineSpeechPack,
   isOnDeviceSpeechAvailable,
@@ -36,9 +39,11 @@ import {
   WHISPER_MODELS,
   deleteWhisperModel,
   downloadWhisperModel,
+  eraseAllWhisperModels,
   isWhisperModelDownloaded,
   isWhisperNativeAvailable,
 } from '../../adapters/native/whisper-on-device';
+import { APP_VERSION } from '../../core/domain/app-meta';
 import { PrivacySettings, WhisperModelId } from '../../core/domain/types';
 import { ActiveSemanticModelId } from '../../core/ports/interfaces';
 import { SemanticIndexStatus } from '../../core/usecases/memory-index-coordinator';
@@ -64,8 +69,10 @@ export function PrivacySettingsModal() {
   const [placeLabel, setPlaceLabel] = useState('Home');
   const [placeAddress, setPlaceAddress] = useState('');
   const [downloadingModel, setDownloadingModel] = useState<WhisperModelId | null>(null);
+  const [whisperProgress, setWhisperProgress] = useState<number | null>(null);
   const [whisperStatusMsg, setWhisperStatusMsg] = useState<string | null>(null);
   const [downloadingEmbModel, setDownloadingEmbModel] = useState<ActiveSemanticModelId | null>(null);
+  const [embProgress, setEmbProgress] = useState<number | null>(null);
   const [embStatusMsg, setEmbStatusMsg] = useState<string | null>(null);
   const [indexStatus, setIndexStatus] = useState<SemanticIndexStatus | null>(null);
   const [indexingNow, setIndexingNow] = useState(false);
@@ -142,6 +149,9 @@ export function PrivacySettingsModal() {
         return;
       }
 
+      // Request Android 13+ notification permission so the foreground badge notification displays cleanly
+      await ensureNotificationPermissionAsync();
+
       const started = await startFloatingOverlay();
       await refreshOverlayState();
       showToast(
@@ -195,20 +205,20 @@ export function PrivacySettingsModal() {
     const json = JSON.stringify(bundle, null, 2);
     setExportedPreview(json);
 
-    if (Platform.OS === 'web' && typeof document !== 'undefined') {
-      try {
-        const blob = new Blob([json], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `muki-backup-v${bundle.exportSchemaVersion}.json`;
-        a.click();
-        URL.revokeObjectURL(url);
-      } catch {
-        // Preview still shown below
-      }
+    const filename = `muki-backup-v${bundle.exportSchemaVersion}-${new Date()
+      .toISOString()
+      .slice(0, 10)}.json`;
+    const outcome = await exportJsonBackupFile(json, filename);
+
+    if (outcome.shared) {
+      showToast(
+        outcome.method === 'download'
+          ? `Downloaded ${bundle.memories.length} memories (${filename})`
+          : `Ready to save or share ${bundle.memories.length} memories`
+      );
+    } else {
+      showToast(`Exported ${bundle.memories.length} memories (Schema v${bundle.exportSchemaVersion})`);
     }
-    showToast(`Exported ${bundle.memories.length} memories (Schema v${bundle.exportSchemaVersion})`);
   };
 
   const handleWipeAll = async () => {
@@ -216,13 +226,20 @@ export function PrivacySettingsModal() {
       setConfirmWipe(true);
       return;
     }
+    await clearPendingOverlayCaptures();
     await eraseAllAiLabsTraces();
     await eraseAllEmbeddingModels();
+    await eraseAllWhisperModels();
     await service.wipeAllData();
     setConfirmWipe(false);
     setExportedPreview(null);
+    setWhisperStatusMsg(null);
+    setEmbStatusMsg(null);
+    setModelRefreshTick((t) => t + 1);
+    await refreshOverlayState();
     await refreshAll();
-    showToast('All local memories, audio, and reminders erased');
+    setIndexStatus(await service.getSemanticIndexStatus().catch(() => null));
+    showToast('All local memories, audio, models, and reminders erased');
   };
 
   return (
@@ -341,7 +358,7 @@ export function PrivacySettingsModal() {
                     <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
                       {overlayState.supported
                         ? 'Floats over any app. Tap once to record silently, tap again to stop & queue into Muki. Drag to bottom × to hide, or toggle from Quick Settings (“Muki Badge”).'
-                        : 'Available in the standalone Android Pixel build.'}
+                        : 'Available in the standalone Android app.'}
                     </Text>
                   </View>
                   {overlayState.supported && (
@@ -450,8 +467,8 @@ export function PrivacySettingsModal() {
                 <View style={{ gap: 8, marginTop: 4 }}>
                   <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
                     {isWhisperNativeAvailable()
-                      ? 'Runs OpenAI Whisper locally on your Pixel chip (zero cloud). Download one model once:'
-                      : 'On-device Whisper is active in standalone Pixel/iOS builds.'}
+                      ? 'Runs OpenAI Whisper locally on your device (zero cloud). Models download once over HTTPS — Wi-Fi recommended:'
+                      : 'On-device Whisper is active in the standalone mobile app.'}
                   </Text>
 
                   {WHISPER_MODELS.map((model) => {
@@ -515,9 +532,18 @@ export function PrivacySettingsModal() {
                             disabled={downloadingModel !== null}
                             onPress={async () => {
                               setDownloadingModel(model.id);
+                              setWhisperProgress(0);
                               setWhisperStatusMsg(`Downloading ${model.label} (${model.sizeLabel})…`);
-                              const res = await downloadWhisperModel(model.id);
+                              const res = await downloadWhisperModel(model.id, (pct) => {
+                                setWhisperProgress(pct);
+                                if (pct !== null) {
+                                  setWhisperStatusMsg(
+                                    `Downloading ${model.label} (${model.sizeLabel}) · ${pct}%`
+                                  );
+                                }
+                              });
                               setDownloadingModel(null);
+                              setWhisperProgress(null);
                               setModelRefreshTick((t) => t + 1);
                               setWhisperStatusMsg(res.message);
                               if (res.ok) {
@@ -530,7 +556,13 @@ export function PrivacySettingsModal() {
                             style={[styles.miniPill, { backgroundColor: c.accentSoft }]}
                           >
                             {busy ? (
-                              <ActivityIndicator size="small" color={c.accent} />
+                              whisperProgress !== null ? (
+                                <Text style={[styles.miniPillText, { color: c.accent }]}>
+                                  {whisperProgress}%
+                                </Text>
+                              ) : (
+                                <ActivityIndicator size="small" color={c.accent} />
+                              )
                             ) : (
                               <Text style={[styles.miniPillText, { color: c.accent }]}>
                                 Download
@@ -707,9 +739,18 @@ export function PrivacySettingsModal() {
                         disabled={downloadingEmbModel !== null || !isEmbeddingNativeAvailable()}
                         onPress={async () => {
                           setDownloadingEmbModel(model.id);
+                          setEmbProgress(0);
                           setEmbStatusMsg(`Downloading ${model.label} (${model.sizeLabel})…`);
-                          const res = await downloadEmbeddingModel(model.id);
+                          const res = await downloadEmbeddingModel(model.id, (pct) => {
+                            setEmbProgress(pct);
+                            if (pct !== null) {
+                              setEmbStatusMsg(
+                                `Downloading ${model.label} (${model.sizeLabel}) · ${pct}%`
+                              );
+                            }
+                          });
                           setDownloadingEmbModel(null);
+                          setEmbProgress(null);
                           setModelRefreshTick((t) => t + 1);
                           setEmbStatusMsg(res.message);
                           if (res.ok) {
@@ -735,7 +776,13 @@ export function PrivacySettingsModal() {
                         ]}
                       >
                         {busy ? (
-                          <ActivityIndicator size="small" color={c.accent} />
+                          embProgress !== null ? (
+                            <Text style={[styles.miniPillText, { color: c.accent }]}>
+                              {embProgress}%
+                            </Text>
+                          ) : (
+                            <ActivityIndicator size="small" color={c.accent} />
+                          )
                         ) : (
                           <Text
                             style={[
@@ -899,6 +946,19 @@ export function PrivacySettingsModal() {
                   {exportedPreview}
                 </Text>
               )}
+            </View>
+
+            {/* About Muki & Open-Source Model Attributions */}
+            <View style={[styles.card, { backgroundColor: c.bg, borderColor: c.border }]}>
+              <View style={styles.rowBetween}>
+                <Text style={[styles.cardTitle, { color: c.textPrimary }]}>About Muki</Text>
+                <Text style={[styles.bodySmall, { color: c.textMuted }]}>v{APP_VERSION}</Text>
+              </View>
+              <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
+                Private, offline-first personal memory & voice assistant. Optional offline speech and
+                semantic search models (Whisper.cpp, BGE, E5, Qwen, Gemma) are downloaded directly
+                from HuggingFace over HTTPS only when you request them.
+              </Text>
             </View>
           </ScrollView>
         </View>

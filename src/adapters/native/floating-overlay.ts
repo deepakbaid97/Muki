@@ -149,6 +149,22 @@ export async function acknowledgePendingOverlayCapture(
 }
 
 /**
+ * Stops the floating overlay service (if running) and removes any queued
+ * overlay capture records so a full user data wipe leaves zero residual state.
+ */
+export async function clearPendingOverlayCaptures(
+  moduleOverride?: NativeFloatingOverlayModuleLike | null
+): Promise<void> {
+  await stopFloatingOverlay(moduleOverride);
+  const pending = await getPendingOverlayCaptures(moduleOverride);
+  for (const item of pending) {
+    if (item?.id) {
+      await acknowledgePendingOverlayCapture(item.id, moduleOverride);
+    }
+  }
+}
+
+/**
  * Safely drains all durable pending captures recorded while Muki was backgrounded or closed,
  * deduplicating against an in-memory processed Set so live events and AppState resumes
  * never import the same recording twice.

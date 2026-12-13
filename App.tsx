@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { BackHandler, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -25,6 +25,7 @@ import { MemoryDetailModal } from './src/ui/components/MemoryDetailModal';
 import { ReviewSheetModal } from './src/ui/components/ReviewSheetModal';
 import { PrivacySettingsModal } from './src/ui/components/PrivacySettingsModal';
 import { BrandedSplashOverlay } from './src/ui/components/BrandedSplashOverlay';
+import { AppErrorBoundary } from './src/ui/components/AppErrorBoundary';
 import { CARD_SHADOW } from './src/ui/theme/tokens';
 
 // Keep native splash visible until fonts and Muki's local database are ready.
@@ -64,6 +65,19 @@ function MukiShell({ fontsReady }: { readonly fontsReady: boolean }) {
       SplashScreen.hideAsync().catch(() => {});
     }
   }, [appReady]);
+
+  // Android hardware back button: return calmly to Now from secondary tabs before exiting
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (activeTab !== 'now') {
+        setActiveTab('now');
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [activeTab, setActiveTab]);
 
   const c = theme.colors;
   const f = theme.fonts;
@@ -192,11 +206,13 @@ export default function App() {
   const fontsReady = fontsLoaded || Boolean(fontError);
 
   return (
-    <SafeAreaProvider>
-      <MukiProvider>
-        <MukiShell fontsReady={fontsReady} />
-      </MukiProvider>
-    </SafeAreaProvider>
+    <AppErrorBoundary>
+      <SafeAreaProvider>
+        <MukiProvider>
+          <MukiShell fontsReady={fontsReady} />
+        </MukiProvider>
+      </SafeAreaProvider>
+    </AppErrorBoundary>
   );
 }
 

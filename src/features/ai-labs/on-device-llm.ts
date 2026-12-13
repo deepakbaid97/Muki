@@ -30,7 +30,7 @@ export const ON_DEVICE_LLM_MODELS: readonly OnDeviceLlmModelSpec[] = [
     id: 'gemma3-1b',
     label: 'Gemma 3 1B (Balanced)',
     sizeLabel: '720 MB',
-    description: 'Strong everyday understanding & cleaner titles on Pixel.',
+    description: 'Strong everyday understanding & cleaner titles on-device.',
     filename: 'gemma-3-1b-it-Q4_K_M.gguf',
     url: 'https://huggingface.co/bartowski/google_gemma-3-1b-it-GGUF/resolve/main/google_gemma-3-1b-it-Q4_K_M.gguf',
   },
@@ -125,7 +125,8 @@ export function isLabsModelDownloaded(id: OnDeviceLlmModelId): boolean {
 
 export async function downloadLabsModel(
   id: OnDeviceLlmModelId,
-  customUrl?: string
+  customUrl?: string,
+  onProgress?: (percent: number | null) => void
 ): Promise<{ ok: boolean; message: string }> {
   try {
     const url =
@@ -143,7 +144,18 @@ export async function downloadLabsModel(
     }
     if (target.exists) target.delete();
 
-    await File.downloadFileAsync(url, target, { idempotent: true });
+    await File.downloadFileAsync(url, target, {
+      idempotent: true,
+      onProgress: onProgress
+        ? ({ bytesWritten, totalBytes }) => {
+            if (totalBytes > 0) {
+              onProgress(Math.min(100, Math.round((bytesWritten / totalBytes) * 100)));
+            } else {
+              onProgress(null);
+            }
+          }
+        : undefined,
+    });
     if (!target.exists || (target.size ?? 0) < 10_000_000) {
       if (target.exists) target.delete();
       return { ok: false, message: 'Download incomplete. Check Wi-Fi and URL.' };

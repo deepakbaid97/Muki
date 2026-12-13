@@ -10,7 +10,10 @@ export function isEmbeddingModelDownloaded(): boolean {
   return false;
 }
 
-export async function downloadEmbeddingModel(): Promise<{ ok: boolean; message: string }> {
+export async function downloadEmbeddingModel(
+  _id?: string,
+  _onProgress?: (percent: number | null) => void
+): Promise<{ ok: boolean; message: string }> {
   return {
     ok: false,
     message: 'On-device semantic embeddings are active in standalone Android/iOS builds.',

@@ -1,3 +1,4 @@
+import { APP_VERSION } from '../domain/app-meta';
 import { NotFoundError } from '../domain/errors';
 import {
   AssistantMessage,
@@ -1082,7 +1083,7 @@ export class MukiService {
     const bundle: MukiExportBundle = {
       exportSchemaVersion: EXPORT_SCHEMA_VERSION,
       exportedAt: this.deps.clock.nowIso(),
-      appVersion: '1.0.0',
+      appVersion: APP_VERSION,
       memories,
       audioAssets: audioAssets.filter((a) => memoryIdSet.has(a.memoryId)),
       relations: relations.filter(

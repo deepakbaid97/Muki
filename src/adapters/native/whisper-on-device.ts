@@ -110,7 +110,8 @@ export function isWhisperModelDownloaded(id: WhisperModelId): boolean {
 }
 
 export async function downloadWhisperModel(
-  id: WhisperModelId
+  id: WhisperModelId,
+  onProgress?: (percent: number | null) => void
 ): Promise<{ ok: boolean; message: string }> {
   const spec = getWhisperModelSpec(id);
   try {
@@ -122,7 +123,18 @@ export async function downloadWhisperModel(
     if (target.exists) {
       target.delete();
     }
-    await File.downloadFileAsync(spec.url, target, { idempotent: true });
+    await File.downloadFileAsync(spec.url, target, {
+      idempotent: true,
+      onProgress: onProgress
+        ? ({ bytesWritten, totalBytes }) => {
+            if (totalBytes > 0) {
+              onProgress(Math.min(100, Math.round((bytesWritten / totalBytes) * 100)));
+            } else {
+              onProgress(null);
+            }
+          }
+        : undefined,
+    });
     if (!target.exists || (target.size ?? 0) < 1_000_000) {
       if (target.exists) target.delete();
       return { ok: false, message: 'Download was incomplete. Please check Wi-Fi and try again.' };
@@ -148,6 +160,21 @@ export async function deleteWhisperModel(id: WhisperModelId): Promise<void> {
     }
     const f = getModelFile(id);
     if (f.exists) f.delete();
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Removes all downloaded on-device Whisper models and releases any loaded context.
+ */
+export async function eraseAllWhisperModels(): Promise<void> {
+  try {
+    await releaseCachedWhisperContext();
+    const dir = new Directory(Paths.document, 'muki_whisper_models');
+    if (dir.exists) {
+      dir.delete();
+    }
   } catch {
     // ignore
   }
