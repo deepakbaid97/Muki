@@ -16,6 +16,7 @@
     },
     "android": {
       "package": "app.muki.assistant",
+      "versionCode": 1,
       "adaptiveIcon": {
         "backgroundColor": "#FCF9F0",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -71,7 +72,22 @@
           }
         }
       ],
-      "expo-sharing"
+      "expo-sharing",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true,
+            "gifEnabled": false,
+            "buildArchs": [
+              "arm64-v8a",
+              "x86_64"
+            ],
+            "extraProguardRules": "-keep class com.rnllama.** { *; }\n-keep class com.rnwhisper.** { *; }\n-keep class app.muki.assistant.MukiFloatingOverlayModule { *; }\n-keep class app.muki.assistant.MukiFloatingOverlayPackage { *; }\n-keep class app.muki.assistant.MukiFloatingOverlayService { *; }\n-keep class app.muki.assistant.MukiFloatingBadgeTileService { *; }\n-keep class app.muki.assistant.MukiCaptureTileService { *; }\n-keep class app.muki.assistant.MukiWavRecorder { *; }"
+          }
+        }
+      ]
     ]
   }
 }
