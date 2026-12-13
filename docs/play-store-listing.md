@@ -13,7 +13,7 @@ Copy-paste guide for completing your Google Play Console listing, compliance for
 - **Short Description** *(79 / 80 chars)*:
   `Capture voice thoughts offline. Private AI search, tasks & reminders on-device.`
 - **Category:** `Productivity`
-- **Privacy Policy URL:** `https://deepakbaid97.github.io/Muki/privacy-policy.html`
+- **Privacy Policy URL:** `https://fork-saw-6c6.notion.site/Muki-Privacy-Policy-435d06446f6480998d65c41fc81cc5a3`
 - **Support / Website URL:** `https://github.com/deepakbaid97/Muki/issues`
 
 ### Full Description *(~1,750 / 4,000 chars)*
@@ -113,10 +113,8 @@ Record your phone screen in one continuous take and upload as **Unlisted** on Yo
 
 ## 5. Step-by-Step Launch Commands
 
-1. **Publish Privacy Policy on GitHub Pages**
-   - Go to `https://github.com/deepakbaid97/Muki/settings/pages`
-   - Source: **Deploy from a branch** → Branch: `feat/v2-quiet-paper-ui` (or merge to `master`/`main` first) → Folder: **`/docs`** → Save.
-   - Verify `https://deepakbaid97.github.io/Muki/privacy-policy.html` loads cleanly.
+1. **Verify Live Privacy Policy Page**
+   - Confirm `https://fork-saw-6c6.notion.site/Muki-Privacy-Policy-435d06446f6480998d65c41fc81cc5a3` renders cleanly (formatted headings/bullets, no login prompt) in an Incognito browser window.
 2. **Build Signed Production `.aab` via EAS Cloud**
    ```bash
    npx eas-cli@latest login
