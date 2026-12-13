@@ -55,7 +55,9 @@
         }
       ],
       "./plugins/withWindowsCmakeFix.cjs",
-      "./plugins/withPixelQuickCapture.cjs"
+      "./plugins/withPixelQuickCapture.cjs",
+      "./plugins/withFloatingVoiceOverlay.cjs",
+      "llama.rn"
     ]
   }
 }

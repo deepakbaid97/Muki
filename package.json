@@ -20,6 +20,7 @@
     "expo-speech-recognition": "^58.2.0",
     "expo-sqlite": "~58.0.19",
     "expo-status-bar": "~58.0.6",
+    "llama.rn": "^0.13.0",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "react-native": "0.88.2",
@@ -40,7 +41,6 @@
     "apk:cloud": "npx eas-cli@latest build --platform android --profile preview",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "stt": "python scripts/local-stt-server.py",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit"

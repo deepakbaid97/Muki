@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { CloudConsentRequiredError, ValidationError } from '../../src/core/domain/errors';
-import { DEFAULT_PRIVACY_SETTINGS } from '../../src/core/domain/types';
 import {
   assertCloudLabsCallAllowed,
   assertLocalPrivateEndpoint,
@@ -20,12 +19,11 @@ describe('AI Labs Security & Zero-Trace Guarantees', () => {
     );
   });
 
-  it('blocks Cloud Jev / Cloud LLM when either AI Labs OR Cloud Privacy consent is off', () => {
+  it('blocks Cloud Jev / Cloud LLM when either AI Labs OR allowCloudRequests is off', () => {
     expect(() =>
       assertCloudLabsCallAllowed(
         'https://api.typesafe.ai',
-        { ...DEFAULT_AI_LABS_CONFIG, enabled: true, mode: 'jev-cloud' },
-        { ...DEFAULT_PRIVACY_SETTINGS, cloudAiEnabled: false },
+        { ...DEFAULT_AI_LABS_CONFIG, enabled: true, allowCloudRequests: false, mode: 'jev-cloud' },
         'jev-cloud'
       )
     ).toThrow(CloudConsentRequiredError);
@@ -33,8 +31,7 @@ describe('AI Labs Security & Zero-Trace Guarantees', () => {
     expect(() =>
       assertCloudLabsCallAllowed(
         'https://api.typesafe.ai',
-        { ...DEFAULT_AI_LABS_CONFIG, enabled: false, mode: 'jev-cloud' },
-        { ...DEFAULT_PRIVACY_SETTINGS, cloudAiEnabled: true },
+        { ...DEFAULT_AI_LABS_CONFIG, enabled: false, allowCloudRequests: true, mode: 'jev-cloud' },
         'jev-cloud'
       )
     ).toThrow(CloudConsentRequiredError);
@@ -44,8 +41,7 @@ describe('AI Labs Security & Zero-Trace Guarantees', () => {
     expect(() =>
       assertCloudLabsCallAllowed(
         'http://api.typesafe.ai',
-        { ...DEFAULT_AI_LABS_CONFIG, enabled: true, mode: 'jev-cloud' },
-        { ...DEFAULT_PRIVACY_SETTINGS, cloudAiEnabled: true },
+        { ...DEFAULT_AI_LABS_CONFIG, enabled: true, allowCloudRequests: true, mode: 'jev-cloud' },
         'jev-cloud'
       )
     ).toThrow(ValidationError);

@@ -96,16 +96,10 @@ export function createMukiRuntime(): MukiService {
       return transcribeAudioWithOnDeviceWhisper(uri, settings.whisperModelId ?? 'base');
     },
     onDeviceTranscribeFile: transcribeAudioFileOnDevice,
-    getLocalSttUrl: async () => {
-      const settings = await repo.getPrivacySettings();
-      if (settings.localSttUrl?.trim()) return settings.localSttUrl.trim();
-      return Platform.OS === 'android' ? 'http://10.0.2.2:8787' : 'http://127.0.0.1:8787';
-    },
   });
   const baselineExtractor = new LocalNluExtractor();
   const extractionProvider = new LabsExtractionProvider({
     baseline: baselineExtractor,
-    getPrivacySettings: () => repo.getPrivacySettings(),
     getLabsConfig: async () => {
       const settings = await repo.getPrivacySettings();
       return { ...DEFAULT_AI_LABS_CONFIG, ...(settings.aiLabs ?? {}) };

@@ -195,13 +195,10 @@ export type VoiceEngineMode = 'device-builtin' | 'whisper-on-device';
 export type WhisperModelId = 'tiny.en' | 'base' | 'small';
 
 export interface PrivacySettings {
-  readonly cloudAiEnabled: boolean;
-  readonly cloudProvider: 'none' | 'openai' | 'gemini' | 'anthropic';
   readonly localModelMode: 'offline-builtin' | 'local-ollama';
   readonly voiceEngine: VoiceEngineMode;
   readonly whisperModelId: WhisperModelId;
   readonly ollamaBaseUrl: string;
-  readonly localSttUrl: string;
   readonly locationRemindersEnabled: boolean;
   readonly themePreference: 'system' | 'light' | 'dark';
   readonly showDemoData: boolean;
@@ -210,13 +207,10 @@ export interface PrivacySettings {
 }
 
 export const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = {
-  cloudAiEnabled: false,
-  cloudProvider: 'none',
   localModelMode: 'offline-builtin',
   voiceEngine: 'device-builtin',
   whisperModelId: 'base',
   ollamaBaseUrl: 'http://127.0.0.1:11434',
-  localSttUrl: 'http://10.0.2.2:8787',
   locationRemindersEnabled: false,
   themePreference: 'system',
   showDemoData: false,

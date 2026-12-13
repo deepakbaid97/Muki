@@ -92,6 +92,12 @@ export function MemoryDetailModal() {
     setRelations(rels);
   };
 
+  const latestSelectedMemory = selectedMemoryId
+    ? memories.find((m) => m.id === selectedMemoryId) ?? null
+    : null;
+  const latestUpdatedAt = latestSelectedMemory?.updatedAt ?? null;
+  const latestStatus = latestSelectedMemory?.processingStatus ?? null;
+
   useEffect(() => {
     stopAndReleasePlayer();
     setInlineNotice(null);
@@ -108,6 +114,15 @@ export function MemoryDetailModal() {
       stopAndReleasePlayer();
     };
   }, [selectedMemoryId]);
+
+  // Refresh detail view automatically when background transcription/classification finishes
+  useEffect(() => {
+    if (!selectedMemoryId || !latestUpdatedAt) return;
+    if (memory && memory.updatedAt === latestUpdatedAt && memory.processingStatus === latestStatus) {
+      return;
+    }
+    load(selectedMemoryId);
+  }, [selectedMemoryId, latestUpdatedAt, latestStatus]);
 
   if (!selectedMemoryId || !memory) return null;
 
@@ -278,7 +293,11 @@ export function MemoryDetailModal() {
           >
             <Text style={[styles.centerPillText, { color: c.textSecondary, fontFamily: f.sansMedium }]}>
               {categoryDraft.charAt(0).toUpperCase() + categoryDraft.slice(1)} ·{' '}
-              {memory.processingOrigin === 'cloud-opt-in' ? 'Cloud' : 'On-device'}
+              {memory.processingOrigin === 'cloud-opt-in'
+                ? 'Cloud'
+                : memory.processingOrigin === 'local-model'
+                  ? 'On-device AI'
+                  : 'On-device'}
             </Text>
           </Pressable>
 
@@ -468,6 +487,29 @@ export function MemoryDetailModal() {
 
               <Text style={[styles.audioDur, { color: c.textSecondary, fontFamily: f.sansMedium }]}>
                 {formatSecs(audio.durationMs)}
+              </Text>
+            </View>
+          )}
+
+          {/* Background Processing Banner (Non-blocking voice transcription / LLM classification) */}
+          {(memory.processingStatus === 'transcribing' ||
+            memory.processingStatus === 'extracting') && (
+            <View
+              style={[
+                styles.noticePill,
+                {
+                  backgroundColor: c.accentSoft,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 10,
+                },
+              ]}
+            >
+              <ActivityIndicator size="small" color={c.accent} />
+              <Text style={[styles.noticeText, { color: c.accent, fontFamily: f.sansMedium }]}>
+                {memory.processingStatus === 'transcribing'
+                  ? 'Transcribing audio on-device…'
+                  : 'Organizing and classifying on-device…'}
               </Text>
             </View>
           )}

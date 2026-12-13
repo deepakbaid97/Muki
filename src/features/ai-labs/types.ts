@@ -14,6 +14,8 @@ export type OnDeviceLlmModelId = 'qwen2.5-0.5b' | 'gemma3-1b' | 'qwen2.5-1.5b' |
 export interface AiLabsConfig {
   /** Master kill switch — when false, zero experimental code runs */
   readonly enabled: boolean;
+  /** Isolated opt-in switch required before any experimental cloud lab mode makes HTTPS requests */
+  readonly allowCloudRequests?: boolean;
   readonly mode: AiLabsEngineMode;
   /** Local Kev server URL (must be private loopback/LAN address) */
   readonly kevLocalUrl: string;
@@ -32,6 +34,7 @@ export interface AiLabsConfig {
 
 export const DEFAULT_AI_LABS_CONFIG: AiLabsConfig = {
   enabled: false,
+  allowCloudRequests: false,
   mode: 'off',
   kevLocalUrl: 'http://10.0.2.2:8000',
   jevCloudUrl: 'https://api.typesafe.ai',

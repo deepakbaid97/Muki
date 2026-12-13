@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   Modal,
   Platform,
   Pressable,
@@ -12,6 +13,12 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { requestRecordingPermissionsAsync } from 'expo-audio';
+import {
+  requestFloatingOverlayPermission,
+  startFloatingOverlay,
+  stopFloatingOverlay,
+} from '../../adapters/native/floating-overlay';
 import {
   downloadOfflineSpeechPack,
   isOnDeviceSpeechAvailable,
@@ -36,6 +43,8 @@ export function PrivacySettingsModal() {
     places,
     service,
     theme,
+    overlayState,
+    refreshOverlayState,
     refreshAll,
     showToast,
   } = useMuki();
@@ -44,14 +53,87 @@ export function PrivacySettingsModal() {
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [placeLabel, setPlaceLabel] = useState('Home');
   const [placeAddress, setPlaceAddress] = useState('');
-  const [sttUrlDraft, setSttUrlDraft] = useState(privacySettings.localSttUrl);
   const [downloadingModel, setDownloadingModel] = useState<WhisperModelId | null>(null);
   const [whisperStatusMsg, setWhisperStatusMsg] = useState<string | null>(null);
   const [, setModelRefreshTick] = useState(0);
+  const [overlayBusy, setOverlayBusy] = useState(false);
+  const pendingOverlayAutoStartRef = useRef(false);
+
+  useEffect(() => {
+    if (!settingsOpen || Platform.OS !== 'android') return;
+    refreshOverlayState().catch(() => {});
+
+    const sub = AppState.addEventListener('change', async (nextState) => {
+      if (nextState !== 'active') return;
+      const fresh = await refreshOverlayState();
+      if (
+        pendingOverlayAutoStartRef.current &&
+        fresh.hasOverlayPermission &&
+        fresh.hasMicrophonePermission &&
+        !fresh.running
+      ) {
+        pendingOverlayAutoStartRef.current = false;
+        const started = await startFloatingOverlay();
+        await refreshOverlayState();
+        if (started) {
+          showToast('Floating Voice Badge is now active on screen');
+        }
+      }
+    });
+
+    return () => sub.remove();
+  }, [settingsOpen, refreshOverlayState, showToast]);
 
   if (!settingsOpen) return null;
 
   const c = theme.colors;
+
+  const handleToggleFloatingOverlay = async (enable: boolean) => {
+    if (overlayBusy) return;
+    setOverlayBusy(true);
+    try {
+      if (!enable) {
+        pendingOverlayAutoStartRef.current = false;
+        await stopFloatingOverlay();
+        await refreshOverlayState();
+        showToast('Floating Voice Badge hidden');
+        return;
+      }
+
+      const fresh = await refreshOverlayState();
+      if (!fresh.supported) {
+        showToast('Floating Voice Badge requires the standalone Android build');
+        return;
+      }
+
+      if (!fresh.hasMicrophonePermission) {
+        const micPerm = await requestRecordingPermissionsAsync();
+        if (!micPerm.granted) {
+          showToast('Microphone permission is required to record from the badge');
+          await refreshOverlayState();
+          return;
+        }
+      }
+
+      const afterMic = await refreshOverlayState();
+      if (!afterMic.hasOverlayPermission) {
+        pendingOverlayAutoStartRef.current = true;
+        showToast("Enable 'Display over other apps' for Muki, then return here");
+        await requestFloatingOverlayPermission();
+        return;
+      }
+
+      const started = await startFloatingOverlay();
+      await refreshOverlayState();
+      showToast(
+        started
+          ? 'Floating Voice Badge active · tap to record, tap again to stop'
+          : 'Could not start Floating Voice Badge'
+      );
+    } finally {
+      setOverlayBusy(false);
+    }
+  };
 
   const update = async (patch: Partial<PrivacySettings>) => {
     await service.updatePrivacySettings(patch);
@@ -153,15 +235,11 @@ export function PrivacySettingsModal() {
               <View style={styles.rowGap}>
                 <Ionicons name="shield-checkmark-outline" size={18} color={c.success} />
                 <Text style={[styles.cardTitle, { color: c.success }]}>
-                  {privacySettings.cloudAiEnabled
-                    ? `Cloud AI Opt-In Active (${privacySettings.cloudProvider})`
-                    : '100% On-Device Offline Mode'}
+                  100% On-Device Offline Mode
                 </Text>
               </View>
               <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
-                {privacySettings.cloudAiEnabled
-                  ? 'External AI requests are enabled by your explicit preference.'
-                  : 'Zero memories or recordings leave your device. Microphone activates only when you tap Record.'}
+                Zero memories or recordings leave your device. Microphone activates only when you tap Record.
               </Text>
             </View>
 
@@ -196,6 +274,116 @@ export function PrivacySettingsModal() {
                 })}
               </View>
             </View>
+
+            {/* Always-On Floating Voice Badge (Android) */}
+            {Platform.OS === 'android' && (
+              <View style={[styles.card, { backgroundColor: c.bg, borderColor: c.border }]}>
+                <View style={styles.rowBetween}>
+                  <View style={{ flex: 1, gap: 4 }}>
+                    <View style={styles.rowGap}>
+                      <Text style={[styles.cardTitle, { color: c.textPrimary }]}>
+                        Floating Voice Badge
+                      </Text>
+                      {overlayState.supported && (
+                        <View
+                          style={[
+                            styles.miniPill,
+                            {
+                              backgroundColor: overlayState.recording
+                                ? c.terracottaSoft
+                                : overlayState.running
+                                  ? c.successSoft
+                                  : c.surfaceElevated,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.miniPillText,
+                              {
+                                color: overlayState.recording
+                                  ? c.terracotta
+                                  : overlayState.running
+                                    ? c.success
+                                    : c.textSecondary,
+                              },
+                            ]}
+                          >
+                            {overlayState.recording
+                              ? 'Recording'
+                              : overlayState.running
+                                ? 'Visible'
+                                : 'Off'}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                    <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
+                      {overlayState.supported
+                        ? 'Floats over any app. Tap once to record silently, tap again to stop & queue into Muki. Drag to bottom × to hide, or toggle from Quick Settings (“Muki Badge”).'
+                        : 'Available in the standalone Android Pixel build.'}
+                    </Text>
+                  </View>
+                  {overlayState.supported && (
+                    <Switch
+                      value={overlayState.running}
+                      disabled={overlayBusy}
+                      onValueChange={handleToggleFloatingOverlay}
+                    />
+                  )}
+                </View>
+
+                {overlayState.supported &&
+                  (!overlayState.hasOverlayPermission || !overlayState.hasMicrophonePermission) && (
+                    <View style={styles.rowGap}>
+                      {!overlayState.hasOverlayPermission && (
+                        <Pressable
+                          onPress={async () => {
+                            pendingOverlayAutoStartRef.current = true;
+                            await requestFloatingOverlayPermission();
+                          }}
+                          style={[
+                            styles.pillBtn,
+                            { backgroundColor: c.accentSoft, borderColor: c.border },
+                          ]}
+                        >
+                          <Ionicons name="layers-outline" size={14} color={c.accent} />
+                          <Text
+                            style={[
+                              styles.pillText,
+                              { color: c.accent, textTransform: 'none' },
+                            ]}
+                          >
+                            Allow Display Over Apps
+                          </Text>
+                        </Pressable>
+                      )}
+                      {!overlayState.hasMicrophonePermission && (
+                        <Pressable
+                          onPress={async () => {
+                            await requestRecordingPermissionsAsync();
+                            await refreshOverlayState();
+                          }}
+                          style={[
+                            styles.pillBtn,
+                            { backgroundColor: c.accentSoft, borderColor: c.border },
+                          ]}
+                        >
+                          <Ionicons name="mic-outline" size={14} color={c.accent} />
+                          <Text
+                            style={[
+                              styles.pillText,
+                              { color: c.accent, textTransform: 'none' },
+                            ]}
+                          >
+                            Allow Microphone
+                          </Text>
+                        </Pressable>
+                      )}
+                    </View>
+                  )}
+              </View>
+            )}
 
             {/* On-Device Speech Recognition & Toggleable Whisper */}
             <View style={[styles.card, { backgroundColor: c.bg, borderColor: c.border }]}>
@@ -368,62 +556,6 @@ export function PrivacySettingsModal() {
                   )}
                 </View>
               )}
-            </View>
-
-            {/* Cloud AI Opt-In Control */}
-            <View style={[styles.card, { backgroundColor: c.bg, borderColor: c.border }]}>
-              <Text style={[styles.cardTitle, { color: c.textPrimary }]}>
-                Optional Local Whisper URL (Expo Go / LAN)
-              </Text>
-              <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
-                Emulator uses http://10.0.2.2:8787. On a physical phone over Wi-Fi, enter your PC’s LAN IP (e.g. http://192.168.1.10:8787).
-              </Text>
-              <View style={styles.rowGap}>
-                <TextInput
-                  value={sttUrlDraft}
-                  onChangeText={setSttUrlDraft}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  placeholder="http://192.168.1.10:8787"
-                  placeholderTextColor={c.textMuted}
-                  style={[
-                    styles.input,
-                    { flex: 1, backgroundColor: c.surface, borderColor: c.border, color: c.textPrimary },
-                  ]}
-                />
-                <Pressable
-                  onPress={async () => {
-                    await update({ localSttUrl: sttUrlDraft.trim() });
-                    showToast('Local Whisper URL saved');
-                  }}
-                  style={[styles.pillBtn, { backgroundColor: c.accent, borderColor: c.accent }]}
-                >
-                  <Text style={[styles.pillText, { color: c.accentText }]}>Save</Text>
-                </Pressable>
-              </View>
-            </View>
-
-            {/* Cloud AI Opt-In Control */}
-            <View style={[styles.card, { backgroundColor: c.bg, borderColor: c.border }]}>
-              <View style={styles.rowBetween}>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.cardTitle, { color: c.textPrimary }]}>
-                    Optional Cloud AI Processing
-                  </Text>
-                  <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
-                    Disabled by default. Muki never sends personal content externally without this switch.
-                  </Text>
-                </View>
-                <Switch
-                  value={privacySettings.cloudAiEnabled}
-                  onValueChange={(val) =>
-                    update({
-                      cloudAiEnabled: val,
-                      cloudProvider: val ? 'gemini' : 'none',
-                    })
-                  }
-                />
-              </View>
             </View>
 
             {/* Isolated Experimental AI Labs (Kev / Jev / On-Device GGUF / Cloud LLM) */}

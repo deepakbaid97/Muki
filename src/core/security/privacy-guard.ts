@@ -13,15 +13,13 @@ const MAX_TEXT_LENGTH = 50_000;
 
 export function assertAiOriginAllowed(
   origin: ProcessingOrigin,
-  settings: PrivacySettings,
+  _settings: PrivacySettings,
   operation: string
 ): void {
   if (origin === 'local-offline' || origin === 'local-model') {
     return;
   }
-  if (!settings.cloudAiEnabled || settings.cloudProvider === 'none') {
-    throw new CloudConsentRequiredError(operation);
-  }
+  throw new CloudConsentRequiredError(operation);
 }
 
 export function sanitizeUserText(raw: string): string {

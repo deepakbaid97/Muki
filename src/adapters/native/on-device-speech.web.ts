@@ -7,6 +7,11 @@ export interface LiveOnDeviceSpeechCallbacks {
   readonly onEnd: () => void;
 }
 
+export interface LiveOnDeviceSpeechHandle {
+  readonly stop: () => Promise<string | null>;
+  readonly abort: () => void;
+}
+
 export function isOnDeviceSpeechAvailable(): boolean {
   return false;
 }

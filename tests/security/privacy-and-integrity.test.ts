@@ -9,30 +9,13 @@ import {
 } from '../../src/core/security/privacy-guard';
 
 describe('Security & Privacy Policy Guard', () => {
-  it('blocks cloud-opt-in AI calls by default (fail-closed)', () => {
+  it('strictly blocks cloud-opt-in AI calls in core Muki (100% on-device fail-closed)', () => {
     expect(() =>
       assertAiOriginAllowed('cloud-opt-in', DEFAULT_PRIVACY_SETTINGS, 'transcription')
     ).toThrow(CloudConsentRequiredError);
-  });
-
-  it('blocks cloud-opt-in when enabled is true but provider is none', () => {
     expect(() =>
-      assertAiOriginAllowed(
-        'cloud-opt-in',
-        { ...DEFAULT_PRIVACY_SETTINGS, cloudAiEnabled: true, cloudProvider: 'none' },
-        'extraction'
-      )
+      assertAiOriginAllowed('cloud-opt-in', DEFAULT_PRIVACY_SETTINGS, 'extraction')
     ).toThrow(CloudConsentRequiredError);
-  });
-
-  it('allows cloud-opt-in only when explicitly enabled with a valid provider', () => {
-    expect(() =>
-      assertAiOriginAllowed(
-        'cloud-opt-in',
-        { ...DEFAULT_PRIVACY_SETTINGS, cloudAiEnabled: true, cloudProvider: 'gemini' },
-        'extraction'
-      )
-    ).not.toThrow();
   });
 
   it('always allows local-offline and local-model processing without cloud consent', () => {

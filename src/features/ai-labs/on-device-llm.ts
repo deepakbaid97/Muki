@@ -48,7 +48,8 @@ interface LlamaContextLike {
     messages: { role: string; content: string }[];
     n_predict?: number;
     temperature?: number;
-  }): Promise<{ text?: string }>;
+    response_format?: { type: 'json_object' | 'text' };
+  }): Promise<{ text?: string; content?: string }>;
   release(): Promise<void>;
 }
 
@@ -57,14 +58,15 @@ interface LlamaRnModuleLike {
     model: string;
     n_ctx?: number;
     n_threads?: number;
+    n_gpu_layers?: number;
   }): Promise<LlamaContextLike>;
 }
 
 let registeredRuntime: LlamaRnModuleLike | null = null;
 
 /**
- * Optional runtime hook: plug in `llama.rn` (e.g. `registerOnDeviceLlmRuntime(require('llama.rn'))`)
- * when you want native in-APK GGUF inference, without creating a hard Metro bundle dependency.
+ * Optional runtime override (primarily for tests or custom native builds).
+ * On native Android/iOS builds, `llama.rn` is loaded automatically.
  */
 export function registerOnDeviceLlmRuntime(runtime: LlamaRnModuleLike | null): void {
   registeredRuntime = runtime;
@@ -77,7 +79,16 @@ function loadLlamaRn(): LlamaRnModuleLike | null {
   if (g.__MUKI_LLAMA_RN__ && typeof g.__MUKI_LLAMA_RN__.initLlama === 'function') {
     return g.__MUKI_LLAMA_RN__ as LlamaRnModuleLike;
   }
-  return null;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('llama.rn') as Partial<LlamaRnModuleLike>;
+    if (mod && typeof mod.initLlama === 'function') {
+      return mod as LlamaRnModuleLike;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 function getLabsModelsDir(): Directory {
@@ -197,6 +208,7 @@ export async function classifyWithOnDeviceLlm(
         model: file.uri,
         n_ctx: 1024,
         n_threads: 4,
+        n_gpu_layers: 0,
       });
       cachedId = modelId;
     }
@@ -211,9 +223,10 @@ export async function classifyWithOnDeviceLlm(
       ],
       n_predict: 160,
       temperature: 0.1,
+      response_format: { type: 'json_object' },
     });
 
-    return parseValidatedLlmJson(res.text ?? '');
+    return parseValidatedLlmJson(res.content || res.text || '');
   } catch {
     return null;
   }

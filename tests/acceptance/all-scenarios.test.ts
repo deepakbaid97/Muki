@@ -8,10 +8,8 @@ import {
   FixedClock,
 } from '../../src/adapters/native/test-adapters';
 import { LocalNluExtractor } from '../../src/core/engines/local-nlu-extractor';
-import {
-  OfflineTranscriptionProvider,
-  GuardedCloudExtractionAdapter,
-} from '../../src/adapters/ai/provider-registry';
+import { OfflineTranscriptionProvider } from '../../src/adapters/ai/provider-registry';
+import { assertAiOriginAllowed } from '../../src/core/security/privacy-guard';
 import { MukiService } from '../../src/core/usecases/muki-service';
 import { CloudConsentRequiredError } from '../../src/core/domain/errors';
 import { TranscriptionProvider } from '../../src/core/ports/interfaces';
@@ -227,19 +225,11 @@ describe('Muki End-to-End Acceptance Suite (All 7 Scenarios & 14 Criteria)', () 
     const { service, audioVault } = createTestHarness();
     await service.initialize();
 
-    // Verify cloud provider fails closed when disabled
-    const cloudAdapter = new GuardedCloudExtractionAdapter(
-      async () => service.getPrivacySettings()
-    );
-    await expect(
-      cloudAdapter.extract({
-        text: 'Secret private diary entry',
-        now: new Date(),
-        knownPeople: [],
-        knownProjects: [],
-        savedPlaces: [],
-      })
-    ).rejects.toThrow(CloudConsentRequiredError);
+    // Verify core cloud-opt-in processing is strictly blocked (100% on-device)
+    const privacySettings = await service.getPrivacySettings();
+    expect(() =>
+      assertAiOriginAllowed('cloud-opt-in', privacySettings, 'cloud-extraction')
+    ).toThrow(CloudConsentRequiredError);
 
     const captured = await service.captureVoice({
       uri: 'file:///muki/audio/private-note.m4a',

@@ -14,7 +14,7 @@ const SAMPLE_ASSET: AudioAsset = {
   deletedAt: null,
 };
 
-describe('OfflineTranscriptionProvider (Local Whisper Bridge + Manual Fallback)', () => {
+describe('OfflineTranscriptionProvider (100% On-Device + Manual Fallback)', () => {
   it('uses provided manual/live transcript immediately without network', async () => {
     const provider = new OfflineTranscriptionProvider();
     const out = await provider.transcribe(SAMPLE_ASSET, 'Remind me to call Rahul tomorrow at 10 AM');
@@ -22,20 +22,13 @@ describe('OfflineTranscriptionProvider (Local Whisper Bridge + Manual Fallback)'
     expect(out.origin).toBe('local-offline');
   });
 
-  it('transcribes recorded audio via local Whisper HTTP bridge when running', async () => {
-    const fakeFetch = (async () =>
-      ({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          transcript: 'Buy milk when I reach home.',
-          confidence: 0.96,
-        }),
-      }) as unknown as Response) as typeof fetch;
-
+  it('uses on-device Whisper when voiceEngine is whisper-on-device', async () => {
     const provider = new OfflineTranscriptionProvider({
-      getLocalSttUrl: async () => 'http://10.0.2.2:8787',
-      fetchImpl: fakeFetch,
+      getVoiceEngine: async () => 'whisper-on-device',
+      onDeviceWhisperTranscribe: async () => ({
+        transcript: 'Buy milk when I reach home.',
+        confidence: 0.96,
+      }),
     });
 
     const out = await provider.transcribe(SAMPLE_ASSET);
@@ -44,16 +37,11 @@ describe('OfflineTranscriptionProvider (Local Whisper Bridge + Manual Fallback)'
     expect(out.confidence).toBe(0.96);
   });
 
-  it('returns clear recoverable error when local Whisper server is offline', async () => {
-    const failingFetch = (async () => {
-      throw new Error('ECONNREFUSED');
-    }) as unknown as typeof fetch;
-
+  it('returns clear recoverable error when no on-device transcript is produced', async () => {
     const provider = new OfflineTranscriptionProvider({
-      getLocalSttUrl: async () => 'http://10.0.2.2:8787',
-      fetchImpl: failingFetch,
+      onDeviceTranscribeFile: async () => null,
     });
 
-    await expect(provider.transcribe(SAMPLE_ASSET)).rejects.toThrow(/npm run stt/i);
+    await expect(provider.transcribe(SAMPLE_ASSET)).rejects.toThrow(/audio saved safely/i);
   });
 });

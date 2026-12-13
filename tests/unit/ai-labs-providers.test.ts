@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_PRIVACY_SETTINGS } from '../../src/core/domain/types';
 import { LocalNluExtractor } from '../../src/core/engines/local-nlu-extractor';
 import { LabsExtractionProvider } from '../../src/features/ai-labs/labs-extraction-provider';
 import { EphemeralMemorySecureVault } from '../../src/features/ai-labs/secure-vault.web';
@@ -12,8 +11,12 @@ describe('AI Labs Toggleable Extraction Decorator (Kev/Jev, On-Device LLM, Cloud
     let fetchCalled = false;
     const provider = new LabsExtractionProvider({
       baseline: new LocalNluExtractor(),
-      getPrivacySettings: async () => ({ ...DEFAULT_PRIVACY_SETTINGS, cloudAiEnabled: true }),
-      getLabsConfig: async () => ({ ...DEFAULT_AI_LABS_CONFIG, enabled: false, mode: 'jev-cloud' }),
+      getLabsConfig: async () => ({
+        ...DEFAULT_AI_LABS_CONFIG,
+        enabled: false,
+        allowCloudRequests: true,
+        mode: 'jev-cloud',
+      }),
       secureVault: new EphemeralMemorySecureVault(),
       fetchImpl: (async () => {
         fetchCalled = true;
@@ -62,7 +65,6 @@ describe('AI Labs Toggleable Extraction Decorator (Kev/Jev, On-Device LLM, Cloud
 
     const provider = new LabsExtractionProvider({
       baseline: new LocalNluExtractor(),
-      getPrivacySettings: async () => DEFAULT_PRIVACY_SETTINGS,
       getLabsConfig: async () => labsCfg,
       secureVault: new EphemeralMemorySecureVault(),
       fetchImpl: fakeFetch,
@@ -106,10 +108,10 @@ describe('AI Labs Toggleable Extraction Decorator (Kev/Jev, On-Device LLM, Cloud
 
     const provider = new LabsExtractionProvider({
       baseline: new LocalNluExtractor(),
-      getPrivacySettings: async () => ({ ...DEFAULT_PRIVACY_SETTINGS, cloudAiEnabled: true }),
       getLabsConfig: async () => ({
         ...DEFAULT_AI_LABS_CONFIG,
         enabled: true,
+        allowCloudRequests: true,
         mode: 'jev-cloud',
       }),
       secureVault: vault,
@@ -143,7 +145,6 @@ describe('AI Labs Toggleable Extraction Decorator (Kev/Jev, On-Device LLM, Cloud
   it('uses On-Device LLM classification and rejects malformed/hallucinated outputs gracefully', async () => {
     const provider = new LabsExtractionProvider({
       baseline: new LocalNluExtractor(),
-      getPrivacySettings: async () => DEFAULT_PRIVACY_SETTINGS,
       getLabsConfig: async () => ({
         ...DEFAULT_AI_LABS_CONFIG,
         enabled: true,

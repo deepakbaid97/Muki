@@ -14,6 +14,26 @@ export interface LiveOnDeviceSpeechCallbacks {
   readonly onEnd: () => void;
 }
 
+export interface LiveOnDeviceSpeechHandle {
+  /**
+   * Gracefully stops recognition and waits for native `audioend` + `end` so any
+   * persisted WAV file is completely flushed to disk before transcription.
+   */
+  readonly stop: () => Promise<string | null>;
+  readonly abort: () => void;
+}
+
+export interface SpeechModuleLike {
+  isRecognitionAvailable(): boolean;
+  supportsOnDeviceRecognition(): boolean;
+  supportsRecording(): boolean;
+  requestPermissionsAsync(): Promise<{ granted: boolean }>;
+  addListener(eventName: string, listener: (ev: any) => void): { remove: () => void };
+  start(options: ExpoSpeechRecognitionOptions): void;
+  stop(): void;
+  abort(): void;
+}
+
 function getSpeechModule(): typeof import('expo-speech-recognition').ExpoSpeechRecognitionModule | null {
   if (Platform.OS === 'web') return null;
   try {
@@ -82,8 +102,11 @@ export async function startLiveOnDeviceSpeech(options: {
   outputDirectory?: string;
   outputFileName?: string;
   callbacks: LiveOnDeviceSpeechCallbacks;
-}): Promise<{ stop: () => void; abort: () => void } | null> {
-  const mod = getSpeechModule();
+  speechModule?: SpeechModuleLike;
+  stopFallbackMs?: number;
+  stopHardTimeoutMs?: number;
+}): Promise<LiveOnDeviceSpeechHandle | null> {
+  const mod: SpeechModuleLike | null = options.speechModule ?? getSpeechModule();
   if (!mod) return null;
 
   try {
@@ -95,10 +118,39 @@ export async function startLiveOnDeviceSpeech(options: {
     }
 
     const subscriptions: { remove: () => void }[] = [];
+    let stopping = false;
+    let ended = false;
+    let savedAudioUri: string | null = null;
+    const endWaiters: Array<(uri: string | null) => void> = [];
+    let stopFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    let stopHardTimeout: ReturnType<typeof setTimeout> | null = null;
+
     const cleanup = () => {
       while (subscriptions.length > 0) {
         subscriptions.pop()?.remove();
       }
+    };
+
+    const clearStopTimers = () => {
+      if (stopFallbackTimer) {
+        clearTimeout(stopFallbackTimer);
+        stopFallbackTimer = null;
+      }
+      if (stopHardTimeout) {
+        clearTimeout(stopHardTimeout);
+        stopHardTimeout = null;
+      }
+    };
+
+    const settleEnd = () => {
+      if (ended) return;
+      ended = true;
+      clearStopTimers();
+      cleanup();
+      while (endWaiters.length > 0) {
+        endWaiters.shift()?.(savedAudioUri);
+      }
+      options.callbacks.onEnd();
     };
 
     subscriptions.push(
@@ -115,6 +167,7 @@ export async function startLiveOnDeviceSpeech(options: {
 
     subscriptions.push(
       mod.addListener('volumechange', (ev: { value: number }) => {
+        if (stopping) return;
         // value ranges roughly -2..10 -> normalize to 0.14..0.96
         const clamped = Math.max(-2, Math.min(10, ev.value ?? 0));
         const normalized = Number((0.14 + ((clamped + 2) / 12) * 0.82).toFixed(2));
@@ -125,6 +178,7 @@ export async function startLiveOnDeviceSpeech(options: {
     subscriptions.push(
       mod.addListener('audioend', (ev: { uri: string | null }) => {
         if (ev?.uri) {
+          savedAudioUri = ev.uri;
           options.callbacks.onAudioSaved(ev.uri);
         }
       })
@@ -132,16 +186,20 @@ export async function startLiveOnDeviceSpeech(options: {
 
     subscriptions.push(
       mod.addListener('error', (ev: ExpoSpeechRecognitionErrorEvent) => {
-        if (ev.error !== 'aborted') {
-          options.callbacks.onError(ev.message || `Speech error (${ev.error})`, ev.error);
+        // Ignore intentional aborts and Android SpeechRecognizer shutdown errors:
+        // Android 13+ OnDeviceSpeechRecognizer emits ERROR_CLIENT ("Other client side errors.")
+        // when stopListening() is called on a segmented EXTRA_AUDIO_SOURCE session before
+        // teardownAndEnd() flushes the WAV file and emits audioend + end.
+        if (ev.error === 'aborted' || stopping) {
+          return;
         }
+        options.callbacks.onError(ev.message || `Speech error (${ev.error})`, ev.error);
       })
     );
 
     subscriptions.push(
       mod.addListener('end', () => {
-        cleanup();
-        options.callbacks.onEnd();
+        settleEnd();
       })
     );
 
@@ -166,19 +224,58 @@ export async function startLiveOnDeviceSpeech(options: {
 
     mod.start(startOpts);
 
+    const fallbackMs = options.stopFallbackMs ?? 1200;
+    const hardTimeoutMs = options.stopHardTimeoutMs ?? 2200;
+
     return {
       stop: () => {
-        try {
-          mod.stop();
-        } catch {
-          cleanup();
+        if (ended) {
+          return Promise.resolve(savedAudioUri);
         }
+        const alreadyStopping = stopping;
+        stopping = true;
+
+        const promise = new Promise<string | null>((resolve) => {
+          endWaiters.push(resolve);
+        });
+
+        if (!alreadyStopping) {
+          try {
+            mod.stop();
+          } catch {
+            settleEnd();
+            return promise;
+          }
+
+          // Safety fallback: if stopListening() stalls on an open segmented audio pipe,
+          // abort() triggers native teardownAndEnd() which still flushes the WAV file
+          // and emits audioend -> end while our listeners remain attached.
+          stopFallbackTimer = setTimeout(() => {
+            if (!ended) {
+              try {
+                mod.abort();
+              } catch {
+                settleEnd();
+              }
+            }
+          }, fallbackMs);
+
+          // Hard upper bound so Save can never hang if native fails to emit end
+          stopHardTimeout = setTimeout(() => {
+            settleEnd();
+          }, hardTimeoutMs);
+        }
+
+        return promise;
       },
       abort: () => {
+        stopping = true;
         try {
           mod.abort();
+        } catch {
+          // ignore
         } finally {
-          cleanup();
+          settleEnd();
         }
       },
     };

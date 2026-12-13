@@ -165,4 +165,32 @@ describe('LocalNluExtractor (100% Offline Structured Extraction)', () => {
     expect(res.title).not.toMatch(/10:00 a$/i);
     expect(res.title.toLowerCase()).not.toContain('uh,');
   });
+
+  it('classifies everyday household chores like "Pick out the trash" as a task', async () => {
+    const res = await extractor.extract({
+      text: 'Pick out the trash',
+      now: REF_NOW,
+      knownPeople: [],
+      knownProjects: [],
+      savedPlaces: [],
+    });
+
+    expect(res.primaryCategory).toBe('task');
+    expect(res.tasks.length).toBe(1);
+    expect(res.tasks[0]!.title).toBe('Pick out the trash');
+  });
+
+  it('classifies implicit urgent household cues like "My vegetables are spoiling in the fridge" as a high-priority task', async () => {
+    const res = await extractor.extract({
+      text: 'My vegetables are spoiling in the fridge.',
+      now: REF_NOW,
+      knownPeople: [],
+      knownProjects: [],
+      savedPlaces: [],
+    });
+
+    expect(res.primaryCategory).toBe('task');
+    expect(res.tasks.length).toBe(1);
+    expect(res.tasks[0]!.priority).toBe('high');
+  });
 });

@@ -1,24 +1,16 @@
 import { ProcessingError } from '../../core/domain/errors';
-import {
-  AudioAsset,
-  ExtractionResult,
-  PrivacySettings,
-  SavedPlace,
-  VoiceEngineMode,
-} from '../../core/domain/types';
-import { LocalNluExtractor } from '../../core/engines/local-nlu-extractor';
+import { AudioAsset, VoiceEngineMode } from '../../core/domain/types';
 import {
   ExtractionProvider,
   TranscriptionOutput,
   TranscriptionProvider,
 } from '../../core/ports/interfaces';
-import { assertAiOriginAllowed, validateExtractionResult } from '../../core/security/privacy-guard';
 
 /**
- * Default local-offline transcription provider.
- * Uses live/manual transcript when provided, or delegates to an optional
- * local Whisper STT endpoint (100% local loopback/LAN, never cloud) if configured.
- * If neither is available, fails safely with a recoverable ProcessingError so
+ * Default 100% on-device offline transcription provider.
+ * Uses On-Device Whisper (when selected), live/manual transcript hints, or
+ * on-device phone speech recognition (zero network, zero PC bridge).
+ * If none produce text, fails safely with a recoverable ProcessingError so
  * the original audio remains preserved for later retry.
  */
 export class OfflineTranscriptionProvider implements TranscriptionProvider {
@@ -34,8 +26,6 @@ export class OfflineTranscriptionProvider implements TranscriptionProvider {
       onDeviceTranscribeFile?: (
         uri: string
       ) => Promise<{ transcript: string; confidence: number } | null>;
-      getLocalSttUrl?: () => Promise<string | null>;
-      fetchImpl?: typeof fetch;
     }
   ) {}
 
@@ -46,8 +36,8 @@ export class OfflineTranscriptionProvider implements TranscriptionProvider {
   async transcribe(asset: AudioAsset, hintText?: string): Promise<TranscriptionOutput> {
     const voiceEngine = (await this.options?.getVoiceEngine?.()) ?? 'device-builtin';
 
-    // When user explicitly toggled On-Device Whisper, run Whisper on the saved WAV first
-    // so they get cleaner punctuation, accents, and Hinglish accuracy over raw live preview!
+    // When user explicitly selected On-Device Whisper, run Whisper on the saved WAV first
+    // so they get cleaner punctuation, accents, and Hinglish accuracy over raw live preview.
     if (
       voiceEngine === 'whisper-on-device' &&
       this.options?.onDeviceWhisperTranscribe &&
@@ -73,7 +63,7 @@ export class OfflineTranscriptionProvider implements TranscriptionProvider {
       };
     }
 
-    // Step 1: 100% on-device phone speech recognition (Android Pixel / iOS, zero PC, zero cloud)
+    // 100% on-device phone speech recognition (Android Pixel / iOS, zero PC, zero cloud)
     if (this.options?.onDeviceTranscribeFile && asset.uri && !asset.uri.startsWith('local://')) {
       const nativeResult = await this.options.onDeviceTranscribeFile(asset.uri);
       if (nativeResult && nativeResult.transcript.trim().length > 0) {
@@ -85,102 +75,15 @@ export class OfflineTranscriptionProvider implements TranscriptionProvider {
       }
     }
 
-    // Step 2: Optional local PC/LAN Whisper bridge (primarily for Expo Go testing)
-    const baseUrl = (await this.options?.getLocalSttUrl?.())?.trim();
-    const fetchFn = this.options?.fetchImpl ?? (typeof fetch !== 'undefined' ? fetch : undefined);
-
-    if (baseUrl && fetchFn && asset.uri && !asset.uri.startsWith('local://')) {
-      try {
-        const endpoint = `${baseUrl.replace(/\/+$/, '')}/transcribe`;
-        const form = new FormData();
-
-        if (asset.uri.startsWith('blob:') || asset.uri.startsWith('http')) {
-          const blobRes = await fetchFn(asset.uri);
-          const blob = await blobRes.blob();
-          form.append('file', blob, 'recording.webm');
-        } else {
-          // React Native FormData file descriptor for local file:// URI
-          form.append('file', {
-            uri: asset.uri,
-            name: 'recording.m4a',
-            type: asset.mimeType || 'audio/m4a',
-          } as unknown as Blob);
-        }
-
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 30_000);
-        try {
-          const response = await fetchFn(endpoint, {
-            method: 'POST',
-            body: form,
-            signal: controller.signal,
-          });
-          if (!response.ok) {
-            throw new Error(`Local Whisper returned HTTP ${response.status}`);
-          }
-          const data = (await response.json()) as { transcript?: string; confidence?: number };
-          const text = data.transcript?.trim();
-          if (text && text.length > 0) {
-            return {
-              transcript: text,
-              origin: 'local-model',
-              confidence: typeof data.confidence === 'number' ? data.confidence : 0.9,
-            };
-          }
-          throw new ProcessingError(
-            'Recording was silent or could not be understood. Type a quick note below or re-record closer to the mic.'
-          );
-        } finally {
-          clearTimeout(timeout);
-        }
-      } catch (err) {
-        if (err instanceof ProcessingError) throw err;
-        throw new ProcessingError(
-          `Automatic offline transcription needs the local Whisper engine running (run "npm run stt" on your PC at ${baseUrl}), OR type the transcript below and tap Process.`
-        );
-      }
-    }
-
     throw new ProcessingError(
-      'Audio saved safely on device. Start local Whisper ("npm run stt") and tap Retry, or type a transcript below to process immediately.'
+      'Audio saved safely on device. Tap Retry to transcribe on-device, or type a transcript below to process immediately.'
     );
   }
 }
 
 /**
- * Opt-in Cloud AI extraction adapter seam.
- * Strictly guarded by PrivacyPolicyGuard: throws CloudConsentRequiredError
- * whenever cloudAiEnabled is false, ensuring zero silent data egress.
- */
-export class GuardedCloudExtractionAdapter implements ExtractionProvider {
-  readonly id = 'muki-cloud-llm-opt-in';
-  readonly origin = 'cloud-opt-in' as const;
-  private readonly localFallback = new LocalNluExtractor();
-
-  constructor(private readonly getSettings: () => Promise<PrivacySettings>) {}
-
-  async extract(input: {
-    text: string;
-    now: Date;
-    knownPeople: readonly string[];
-    knownProjects: readonly string[];
-    savedPlaces: readonly SavedPlace[];
-  }): Promise<ExtractionResult> {
-    const settings = await this.getSettings();
-    assertAiOriginAllowed(this.origin, settings, 'cloud-extraction');
-
-    const base = await this.localFallback.extract(input);
-    return validateExtractionResult({
-      ...base,
-      origin: 'cloud-opt-in',
-    });
-  }
-}
-
-/**
- * Swappable AI Provider Registry enabling seamless future upgrades
- * (e.g., Whisper.rn, Llama.rn, local Ollama, Gemini/OpenAI) without
- * modifying core domain logic or UI components.
+ * Swappable AI Provider Registry enabling seamless on-device upgrades
+ * (e.g., Whisper.rn, Llama.rn) without modifying core domain logic or UI components.
  */
 export class AiProviderRegistry {
   private sttProviders = new Map<string, TranscriptionProvider>();

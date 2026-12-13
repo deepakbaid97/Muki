@@ -58,6 +58,16 @@ export interface MukiServiceDeps {
   readonly vaultAiEnhancer?: VaultAiEnhancer;
 }
 
+export interface VoiceCaptureInput {
+  readonly uri: string;
+  readonly mimeType: string;
+  readonly durationMs: number;
+  readonly sizeBytes: number;
+  readonly waveformSamples: readonly number[];
+  readonly liveTranscriptHint?: string;
+  readonly isDemoData?: boolean;
+}
+
 export interface CaptureOutcome {
   readonly memory: Memory;
   readonly audioAsset: AudioAsset | null;
@@ -128,15 +138,15 @@ export class MukiService {
     return this.processMemory(memoryId);
   }
 
-  async captureVoice(input: {
-    uri: string;
-    mimeType: string;
-    durationMs: number;
-    sizeBytes: number;
-    waveformSamples: readonly number[];
-    liveTranscriptHint?: string;
-    isDemoData?: boolean;
-  }): Promise<CaptureOutcome> {
+  /**
+   * Phase 1 of voice capture: immediately saves the original audio and an initial
+   * `transcribing` memory record so the UI can close the capture sheet right away
+   * while Whisper and on-device LLM classification finish in the background.
+   */
+  async saveVoiceDraft(input: VoiceCaptureInput): Promise<{
+    memory: Memory;
+    audioAsset: AudioAsset;
+  }> {
     const nowIso = this.deps.clock.nowIso();
     const memoryId = this.deps.ids.nextId('mem');
 
@@ -151,13 +161,21 @@ export class MukiService {
     });
     await this.deps.repo.saveAudioAsset(audioAsset);
 
-    // Step 2: Persist memory record linked to preserved audio
+    const hintPreview = input.liveTranscriptHint?.trim() ?? '';
+    const draftTitle = hintPreview
+      ? hintPreview.length > 64
+        ? `${hintPreview.slice(0, 61)}...`
+        : hintPreview
+      : 'Voice Recording';
+
+    // Step 2: Persist memory record linked to preserved audio (content stays empty
+    // until transcription completes so Whisper / STT still runs on the saved audio)
     const initialMemory: Memory = {
       id: memoryId,
       modality: 'voice',
       rawText: '',
       content: '',
-      title: 'Voice Recording',
+      title: draftTitle,
       category: 'note',
       categorySource: 'ai',
       aiSummary: null,
@@ -174,7 +192,23 @@ export class MukiService {
     };
     await this.deps.repo.saveMemory(initialMemory);
 
-    return this.processMemory(memoryId, input.liveTranscriptHint);
+    return { memory: initialMemory, audioAsset };
+  }
+
+  /**
+   * Phase 2 of voice capture: transcribes and extracts tasks/reminders/category
+   * for a previously saved voice draft. Safe to run in the background.
+   */
+  async processVoiceDraft(
+    memoryId: string,
+    liveTranscriptHint?: string
+  ): Promise<CaptureOutcome> {
+    return this.processMemory(memoryId, liveTranscriptHint);
+  }
+
+  async captureVoice(input: VoiceCaptureInput): Promise<CaptureOutcome> {
+    const { memory } = await this.saveVoiceDraft(input);
+    return this.processVoiceDraft(memory.id, input.liveTranscriptHint);
   }
 
   async retryProcessing(memoryId: string, manualTranscript?: string): Promise<CaptureOutcome> {

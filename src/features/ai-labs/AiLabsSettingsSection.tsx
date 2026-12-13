@@ -278,11 +278,17 @@ export function AiLabsSettingsSection({
               <Text style={[styles.subTitle, { color: c.textPrimary }]}>
                 Cloud Jev Decision API (Opt-In)
               </Text>
-              {!privacySettings.cloudAiEnabled && (
-                <Text style={[styles.bodySmall, { color: c.warning, fontWeight: '600' }]}>
-                  Cloud AI switch above is currently OFF — Jev calls remain blocked until you enable it.
+              <View style={styles.rowBetween}>
+                <Text style={[styles.bodySmall, { flex: 1, color: labs.allowCloudRequests ? c.success : c.warning, fontWeight: '600' }]}>
+                  {labs.allowCloudRequests
+                    ? 'External lab requests enabled'
+                    : 'External requests blocked (off by default)'}
                 </Text>
-              )}
+                <Switch
+                  value={Boolean(labs.allowCloudRequests)}
+                  onValueChange={(val) => updateLabs({ allowCloudRequests: val })}
+                />
+              </View>
               <View style={styles.rowGap}>
                 <TextInput
                   value={jevUrlDraft}
@@ -361,10 +367,18 @@ export function AiLabsSettingsSection({
               <Text style={[styles.subTitle, { color: c.textPrimary }]}>
                 On-Device GGUF Models (100% Offline)
               </Text>
-              <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
+              <Text
+                style={[
+                  styles.bodySmall,
+                  {
+                    color: isOnDeviceLlmRuntimeAvailable() ? c.success : c.warning,
+                    fontWeight: '500',
+                  },
+                ]}
+              >
                 {isOnDeviceLlmRuntimeAvailable()
-                  ? 'Download a quantized model to experiment directly on your Pixel chip, and delete anytime.'
-                  : 'Native GGUF inference runs in the standalone Pixel/iOS APK.'}
+                  ? 'On-device GGUF engine ready (llama.rn) · runs 100% offline on your phone.'
+                  : 'On-device GGUF engine (llama.rn) is not available in this runtime — models will download only and fall back to built-in rules.'}
               </Text>
 
               {ON_DEVICE_LLM_MODELS.map((m) => {
@@ -396,16 +410,32 @@ export function AiLabsSettingsSection({
                           onPress={() => updateLabs({ onDeviceModelId: m.id })}
                           style={[
                             styles.miniBtn,
-                            { backgroundColor: selected ? c.successSoft : c.surfaceElevated },
+                            {
+                              backgroundColor: selected
+                                ? isOnDeviceLlmRuntimeAvailable()
+                                  ? c.successSoft
+                                  : c.warningSoft
+                                : c.surfaceElevated,
+                            },
                           ]}
                         >
                           <Text
                             style={[
                               styles.miniBtnText,
-                              { color: selected ? c.success : c.textSecondary },
+                              {
+                                color: selected
+                                  ? isOnDeviceLlmRuntimeAvailable()
+                                    ? c.success
+                                    : c.warning
+                                  : c.textSecondary,
+                              },
                             ]}
                           >
-                            {selected ? 'Active ✓' : 'Use'}
+                            {selected
+                              ? isOnDeviceLlmRuntimeAvailable()
+                                ? 'Active ✓'
+                                : 'Saved (No Engine)'
+                              : 'Use'}
                           </Text>
                         </Pressable>
                         <Pressable
@@ -505,11 +535,17 @@ export function AiLabsSettingsSection({
               <Text style={[styles.subTitle, { color: c.textPrimary }]}>
                 Cloud LLM Experiment (Opt-In API Key)
               </Text>
-              {!privacySettings.cloudAiEnabled && (
-                <Text style={[styles.bodySmall, { color: c.warning, fontWeight: '600' }]}>
-                  Cloud AI switch above is currently OFF — external calls remain blocked.
+              <View style={styles.rowBetween}>
+                <Text style={[styles.bodySmall, { flex: 1, color: labs.allowCloudRequests ? c.success : c.warning, fontWeight: '600' }]}>
+                  {labs.allowCloudRequests
+                    ? 'External lab requests enabled'
+                    : 'External requests blocked (off by default)'}
                 </Text>
-              )}
+                <Switch
+                  value={Boolean(labs.allowCloudRequests)}
+                  onValueChange={(val) => updateLabs({ allowCloudRequests: val })}
+                />
+              </View>
               <View style={styles.rowWrap}>
                 {(['gemini', 'openai', 'openrouter'] as const).map((vendor) => {
                   const active = labs.cloudLlmVendor === vendor;

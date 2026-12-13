@@ -1,7 +1,15 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Platform, useColorScheme } from 'react-native';
+import { AppState, Platform, useColorScheme } from 'react-native';
 import * as Linking from 'expo-linking';
 import * as Haptics from 'expo-haptics';
+import {
+  acknowledgePendingOverlayCapture,
+  drainPendingOverlayCaptures,
+  FloatingOverlayState,
+  getFloatingOverlayState,
+  PendingOverlayCapture,
+  subscribeFloatingOverlayEvents,
+} from '../../adapters/native/floating-overlay';
 import { createMukiRuntime } from '../../adapters/native/runtime';
 import {
   AssistantMessage,
@@ -19,7 +27,7 @@ import {
   TaskItem,
   WeeklyOverview,
 } from '../../core/domain/types';
-import { MukiService } from '../../core/usecases/muki-service';
+import { MukiService, VoiceCaptureInput } from '../../core/usecases/muki-service';
 import { DARK_THEME, LIGHT_THEME, MukiTheme } from '../theme/tokens';
 
 export type ActiveTab = 'now' | 'vault' | 'week';
@@ -61,6 +69,9 @@ interface MukiContextValue {
   readonly assistantHistory: readonly AssistantMessage[];
   readonly sendAssistantQuestion: (question: string) => Promise<AssistantMessage | null>;
   readonly clearAssistantHistory: () => void;
+  readonly captureVoiceInBackground: (input: VoiceCaptureInput) => Promise<void>;
+  readonly overlayState: FloatingOverlayState;
+  readonly refreshOverlayState: () => Promise<FloatingOverlayState>;
   readonly refreshAll: () => Promise<void>;
 }
 
@@ -83,6 +94,18 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Serializes background Whisper + on-device LLM jobs so back-to-back captures
+  // never contend for native inference contexts.
+  const backgroundQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const processedOverlayIdsRef = useRef<Set<string>>(new Set());
+  const overlayDrainActiveRef = useRef(false);
+  const [overlayState, setOverlayState] = useState<FloatingOverlayState>({
+    supported: false,
+    hasOverlayPermission: false,
+    hasMicrophonePermission: false,
+    running: false,
+    recording: false,
+  });
 
   const [memories, setMemories] = useState<readonly Memory[]>([]);
   const [tasks, setTasks] = useState<readonly TaskItem[]>([]);
@@ -173,7 +196,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
     setCaptureOpen(false);
   }, []);
 
-  // OS Quick Capture deep link listener: muki://capture?mode=voice|text
+  // OS Quick Capture deep link listener: muki://capture?mode=voice|text & muki://overlay-setup
   useEffect(() => {
     const handleUrl = (url: string | null) => {
       if (!url) return;
@@ -181,12 +204,15 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       if (parsed.path === 'capture' || parsed.hostname === 'capture') {
         const mode = parsed.queryParams?.mode === 'text' ? 'text' : 'voice';
         openCapture(mode);
+      } else if (parsed.path === 'overlay-setup' || parsed.hostname === 'overlay-setup') {
+        setSettingsOpen(true);
+        showToast('Enable Floating Voice Badge permissions below');
       }
     };
     Linking.getInitialURL().then(handleUrl).catch(() => {});
     const sub = Linking.addEventListener('url', (event) => handleUrl(event.url));
     return () => sub.remove();
-  }, [openCapture]);
+  }, [openCapture, showToast]);
 
   // Web/tablet keyboard shortcut: Ctrl+K or Cmd+K opens Quick Capture
   useEffect(() => {
@@ -231,6 +257,122 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
     setAssistantHistory([]);
   }, []);
 
+  const captureVoiceInBackground = useCallback(
+    async (input: VoiceCaptureInput) => {
+      const { memory } = await service.saveVoiceDraft(input);
+      await refreshAll();
+
+      backgroundQueueRef.current = backgroundQueueRef.current
+        .catch(() => {})
+        .then(async () => {
+          try {
+            const outcome = await service.processVoiceDraft(
+              memory.id,
+              input.liveTranscriptHint
+            );
+            await refreshAll();
+            if (Platform.OS !== 'web') {
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+            }
+            const catLabel =
+              outcome.memory.category.charAt(0).toUpperCase() +
+              outcome.memory.category.slice(1);
+            showToast(
+              outcome.memory.processingStatus === 'failed'
+                ? 'Audio saved · ready to process'
+                : `Saved · ${catLabel}`
+            );
+          } catch (err) {
+            await refreshAll().catch(() => {});
+            showToast(
+              err instanceof Error ? err.message : 'Saved audio · tap to retry'
+            );
+          }
+        });
+    },
+    [service, refreshAll, showToast]
+  );
+
+  const refreshOverlayState = useCallback(async (): Promise<FloatingOverlayState> => {
+    const next = await getFloatingOverlayState();
+    setOverlayState(next);
+    return next;
+  }, []);
+
+  const ingestOverlayCapture = useCallback(
+    async (capture: PendingOverlayCapture) => {
+      await captureVoiceInBackground({
+        uri: capture.uri,
+        mimeType: capture.mimeType || 'audio/wav',
+        durationMs: Math.max(1000, Math.round(capture.durationMs || 1000)),
+        sizeBytes: Math.max(12_000, Math.round(capture.sizeBytes || 12_000)),
+        waveformSamples:
+          capture.waveformSamples && capture.waveformSamples.length > 0
+            ? capture.waveformSamples
+            : [0.24, 0.44, 0.62, 0.48, 0.32, 0.5, 0.36],
+      });
+    },
+    [captureVoiceInBackground]
+  );
+
+  const drainOverlayQueue = useCallback(async () => {
+    if (overlayDrainActiveRef.current) return;
+    overlayDrainActiveRef.current = true;
+    try {
+      const count = await drainPendingOverlayCaptures({
+        processedIds: processedOverlayIdsRef.current,
+        onCapture: ingestOverlayCapture,
+      });
+      if (count > 0) {
+        showToast(
+          count === 1
+            ? 'Floating badge recording queued · processing…'
+            : `${count} floating badge recordings queued · processing…`
+        );
+      }
+    } finally {
+      overlayDrainActiveRef.current = false;
+    }
+  }, [ingestOverlayCapture, showToast]);
+
+  // Listen for Android Floating Voice Badge recordings & drain durable queue on launch/resume
+  useEffect(() => {
+    if (!ready) return;
+
+    refreshOverlayState().catch(() => {});
+    drainOverlayQueue().catch(() => {});
+
+    const unsubOverlay = subscribeFloatingOverlayEvents({
+      onRecordingReady: (capture) => {
+        if (processedOverlayIdsRef.current.has(capture.id)) {
+          acknowledgePendingOverlayCapture(capture.id).catch(() => {});
+          return;
+        }
+        processedOverlayIdsRef.current.add(capture.id);
+        ingestOverlayCapture(capture)
+          .then(() => acknowledgePendingOverlayCapture(capture.id))
+          .catch(() => {
+            processedOverlayIdsRef.current.delete(capture.id);
+          });
+      },
+      onStateChanged: ({ running, recording }) => {
+        setOverlayState((prev) => ({ ...prev, running, recording }));
+      },
+    });
+
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        refreshOverlayState().catch(() => {});
+        drainOverlayQueue().catch(() => {});
+      }
+    });
+
+    return () => {
+      unsubOverlay();
+      appStateSub.remove();
+    };
+  }, [ready, refreshOverlayState, drainOverlayQueue, ingestOverlayCapture]);
+
   const theme = useMemo(() => {
     if (privacySettings.themePreference === 'dark') return DARK_THEME;
     if (privacySettings.themePreference === 'light') return LIGHT_THEME;
@@ -273,6 +415,9 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       assistantHistory,
       sendAssistantQuestion,
       clearAssistantHistory,
+      captureVoiceInBackground,
+      overlayState,
+      refreshOverlayState,
       refreshAll,
     }),
     [
@@ -304,6 +449,9 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       assistantHistory,
       sendAssistantQuestion,
       clearAssistantHistory,
+      captureVoiceInBackground,
+      overlayState,
+      refreshOverlayState,
       refreshAll,
     ]
   );

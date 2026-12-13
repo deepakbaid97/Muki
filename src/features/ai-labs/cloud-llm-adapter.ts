@@ -36,6 +36,11 @@ export function buildClassificationPrompt(text: string): string {
   return [
     'Classify this personal note into strict JSON ONLY (no prose, no markdown).',
     `Allowed category values: ${MEMORY_CATEGORIES.join(', ')}.`,
+    'Rules:',
+    '- Direct chores/actions ("Pick out the trash", "Buy milk") -> category="task", isActionableTask=true.',
+    '- Implicit problems needing action ("Vegetables are spoiling in the fridge", "Tap is dripping") -> category="task", isActionableTask=true.',
+    '- Scheduled meetings/appointments -> category="event". Promises to people -> category="commitment".',
+    '- Pure reference info (codes, addresses, parked spot) -> category="fact", isActionableTask=false.',
     'Schema: {"category":"...","title":"short clean title","isActionableTask":true|false,"taskTitle":"concise task if actionable","priority":"low|medium|high|urgent","people":[],"projects":[]}.',
     'Never invent facts, names, or dates not present in the note.',
     `Note: ${JSON.stringify(text)}`,

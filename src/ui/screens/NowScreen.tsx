@@ -180,11 +180,11 @@ export function NowScreen() {
             <View
               style={[
                 styles.statusDot,
-                { backgroundColor: privacySettings.cloudAiEnabled ? c.terracotta : c.success },
+                { backgroundColor: c.success },
               ]}
             />
             <Text style={[styles.statusText, { color: c.textPrimary, fontFamily: f.sansMedium }]}>
-              {privacySettings.cloudAiEnabled ? 'Cloud' : 'On-device'}
+              On-device
             </Text>
           </Pressable>
 

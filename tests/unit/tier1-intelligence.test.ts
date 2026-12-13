@@ -129,7 +129,7 @@ describe('Tier 1 Real-World Intelligence (Offline, Deterministic, Zero Hallucina
     expect(reply.text.toLowerCase()).toContain('coffee beans');
   });
 
-  it('Tier 2 Seam Security: cloud VaultAiEnhancer is blocked fail-closed when cloudAiEnabled is false', async () => {
+  it('Tier 2 Seam Security: cloud VaultAiEnhancer is always blocked fail-closed in core Muki', async () => {
     const clock = new FixedClock(new Date('2026-12-13T10:00:00'));
     const ids = new SequentialIdGenerator();
     const repo = new InMemoryMukiRepository(false);
@@ -149,7 +149,7 @@ describe('Tier 1 Real-World Intelligence (Offline, Deterministic, Zero Hallucina
         origin: 'cloud-opt-in',
         async enhanceAnswer() {
           cloudInvoked = true;
-          throw new Error('Should never be called when cloudAiEnabled is false');
+          throw new Error('Cloud enhancer must never be called in on-device core Muki');
         },
       },
     });

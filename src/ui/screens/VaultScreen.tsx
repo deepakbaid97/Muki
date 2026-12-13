@@ -407,7 +407,11 @@ export function VaultScreen() {
                 <Text
                   style={[styles.memMeta, { color: c.textSecondary, fontFamily: f.sansRegular }]}
                 >
-                  {m.category.charAt(0).toUpperCase() + m.category.slice(1)}
+                  {m.processingStatus === 'transcribing'
+                    ? 'Transcribing…'
+                    : m.processingStatus === 'extracting'
+                      ? 'Organizing…'
+                      : m.category.charAt(0).toUpperCase() + m.category.slice(1)}
                   {m.modality === 'voice' ? ' · Voice' : ''}
                   {m.processingStatus === 'failed' ? ' · Pending' : ''}
                   {m.isDemoData ? ' · Sample' : ''}

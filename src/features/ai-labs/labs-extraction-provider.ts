@@ -1,6 +1,5 @@
 import {
   ExtractionResult,
-  PrivacySettings,
   ProcessingOrigin,
   SavedPlace,
 } from '../../core/domain/types';
@@ -22,7 +21,6 @@ import {
 
 export interface LabsExtractionDeps {
   readonly baseline: ExtractionProvider;
-  readonly getPrivacySettings: () => Promise<PrivacySettings>;
   readonly getLabsConfig: () => Promise<AiLabsConfig>;
   readonly secureVault: SecureVaultPort;
   readonly onDeviceLlmClassify?: (
@@ -62,8 +60,6 @@ export class LabsExtractionProvider implements ExtractionProvider {
       return base;
     }
 
-    const privacy = await this.deps.getPrivacySettings();
-
     try {
       if (labs.mode === 'kev-local') {
         const safeUrl = assertLocalPrivateEndpoint(labs.kevLocalUrl);
@@ -83,7 +79,6 @@ export class LabsExtractionProvider implements ExtractionProvider {
         const safeUrl = assertCloudLabsCallAllowed(
           labs.jevCloudUrl,
           labs,
-          privacy,
           'jev-cloud-decision'
         );
         const apiKey = await this.deps.secureVault.getSecret(AI_LABS_SECRET_KEYS.jevCloudApiKey);
@@ -113,7 +108,6 @@ export class LabsExtractionProvider implements ExtractionProvider {
         const safeUrl = assertCloudLabsCallAllowed(
           rawUrl,
           labs,
-          privacy,
           `cloud-llm:${labs.cloudLlmVendor}`
         );
         const apiKey = await this.deps.secureVault.getSecret(AI_LABS_SECRET_KEYS.cloudLlmApiKey);

@@ -20,6 +20,7 @@ import {
 import { getPersistentAudioDirectoryUri } from '../../adapters/native/audio-vault';
 import {
   isOnDeviceSpeechAvailable,
+  LiveOnDeviceSpeechHandle,
   startLiveOnDeviceSpeech,
   supportsStrictOfflineSpeech,
 } from '../../adapters/native/on-device-speech';
@@ -52,6 +53,7 @@ export function QuickCaptureOverlay() {
     service,
     theme,
     privacySettings,
+    captureVoiceInBackground,
     refreshAll,
     showToast,
   } = useMuki();
@@ -101,7 +103,7 @@ export function QuickCaptureOverlay() {
   const mediaChunksRef = useRef<Blob[]>([]);
   const speechRecRef = useRef<any>(null);
   const nativeAudioActiveRef = useRef(false);
-  const onDeviceSpeechHandleRef = useRef<{ stop: () => void; abort: () => void } | null>(null);
+  const onDeviceSpeechHandleRef = useRef<LiveOnDeviceSpeechHandle | null>(null);
   const onDeviceAudioUriRef = useRef<string | null>(null);
   const committedTranscriptRef = useRef<string>('');
   const liveTranscriptRef = useRef<string>('');
@@ -123,7 +125,7 @@ export function QuickCaptureOverlay() {
         const handle = onDeviceSpeechHandleRef.current;
         onDeviceSpeechHandleRef.current = null;
         if (abortSpeech) handle.abort();
-        else handle.stop();
+        else await handle.stop();
       }
 
       if (Platform.OS !== 'web' && nativeAudioActiveRef.current) {
@@ -211,7 +213,7 @@ export function QuickCaptureOverlay() {
           onDeviceAudioUriRef.current = uri;
         },
         onError: (msg, code) => {
-          if (code === 'no-speech' || code === 'speech-timeout') return;
+          if (code === 'no-speech' || code === 'speech-timeout' || code === 'aborted') return;
           setMicWarning(msg);
         },
         onEnd: () => {
@@ -324,6 +326,7 @@ export function QuickCaptureOverlay() {
   }, [captureOpen, captureMode, startVoiceRecording, stopMediaHardware]);
 
   const switchMode = (next: CaptureModality) => {
+    if (saving) return;
     setMode(next);
     if (next === 'voice') {
       startVoiceRecording();
@@ -334,6 +337,7 @@ export function QuickCaptureOverlay() {
   };
 
   const togglePause = async () => {
+    if (saving) return;
     if (recState === 'recording') {
       if (timerRef.current) {
         clearInterval(timerRef.current);
@@ -341,8 +345,12 @@ export function QuickCaptureOverlay() {
       }
       if (onDeviceSpeechHandleRef.current) {
         committedTranscriptRef.current = liveTranscriptRef.current;
-        onDeviceSpeechHandleRef.current.stop();
+        const handle = onDeviceSpeechHandleRef.current;
         onDeviceSpeechHandleRef.current = null;
+        const stoppedUri = await handle.stop();
+        if (stoppedUri) {
+          onDeviceAudioUriRef.current = stoppedUri;
+        }
       } else if (Platform.OS !== 'web' && nativeAudioActiveRef.current) {
         try {
           nativeRecorder.pause();
@@ -358,6 +366,7 @@ export function QuickCaptureOverlay() {
       }
       setRecState('paused');
     } else if (recState === 'paused') {
+      setMicWarning(null);
       if (onDeviceLiveActive) {
         await launchOnDeviceSpeechSession();
       } else if (Platform.OS !== 'web' && nativeAudioActiveRef.current) {
@@ -379,6 +388,7 @@ export function QuickCaptureOverlay() {
   };
 
   const handleCancel = async () => {
+    if (saving) return;
     await stopMediaHardware(true);
     setRecState('idle');
     setTextValue('');
@@ -408,6 +418,7 @@ export function QuickCaptureOverlay() {
   const handleFinishVoice = async () => {
     if (saving) return;
     setSaving(true);
+    setMicWarning(null);
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
@@ -420,10 +431,13 @@ export function QuickCaptureOverlay() {
 
       if (onDeviceLiveActive) {
         if (onDeviceSpeechHandleRef.current) {
-          onDeviceSpeechHandleRef.current.stop();
+          const handle = onDeviceSpeechHandleRef.current;
           onDeviceSpeechHandleRef.current = null;
+          const stoppedAudioUri = await handle.stop();
+          if (stoppedAudioUri) {
+            onDeviceAudioUriRef.current = stoppedAudioUri;
+          }
         }
-        await new Promise((r) => setTimeout(r, 450));
         if (onDeviceAudioUriRef.current) {
           audioUri = onDeviceAudioUriRef.current;
           mimeType = audioUri.endsWith('.wav') ? 'audio/wav' : 'audio/m4a';
@@ -451,7 +465,7 @@ export function QuickCaptureOverlay() {
       }
 
       const finalTranscript = liveTranscriptRef.current.trim();
-      const outcome = await service.captureVoice({
+      await captureVoiceInBackground({
         uri: audioUri,
         mimeType,
         durationMs: Math.max(1000, durationMs),
@@ -460,14 +474,13 @@ export function QuickCaptureOverlay() {
         liveTranscriptHint: finalTranscript || undefined,
       });
 
-      await refreshAll();
       if (Platform.OS !== 'web') {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
       }
       showToast(
-        outcome.memory.processingStatus === 'failed'
-          ? 'Audio saved · ready to process'
-          : `Saved · ${outcome.memory.category}`
+        isWhisperActive
+          ? 'Saved · Whisper transcribing in background'
+          : 'Saved · Organizing in background'
       );
       setRecState('idle');
       setCombinedTranscript('');
@@ -519,7 +532,13 @@ export function QuickCaptureOverlay() {
                   <View
                     style={[
                       styles.recDot,
-                      { backgroundColor: recState === 'recording' ? c.terracotta : c.textMuted },
+                      {
+                        backgroundColor: saving
+                          ? c.accent
+                          : recState === 'recording'
+                            ? c.terracotta
+                            : c.textMuted,
+                      },
                     ]}
                   />
                   <Text
@@ -528,7 +547,13 @@ export function QuickCaptureOverlay() {
                       { color: c.textPrimary, fontFamily: f.sansMedium },
                     ]}
                   >
-                    {recState === 'recording' ? 'Listening' : 'Paused'}
+                    {saving
+                      ? isWhisperActive
+                        ? 'Transcribing with Whisper…'
+                        : 'Saving…'
+                      : recState === 'recording'
+                        ? 'Listening'
+                        : 'Paused'}
                   </Text>
                 </View>
 
@@ -577,7 +602,8 @@ export function QuickCaptureOverlay() {
                         styles.waveBar,
                         {
                           height: h,
-                          backgroundColor: recState === 'recording' ? c.accent : c.textMuted,
+                          backgroundColor:
+                            !saving && recState === 'recording' ? c.accent : c.textMuted,
                           opacity: isEdge ? 0.35 : 0.6 + val * 0.4,
                         },
                       ]}
@@ -595,6 +621,7 @@ export function QuickCaptureOverlay() {
                 }}
                 placeholder="Speak naturally…"
                 placeholderTextColor={c.textMuted}
+                editable={!saving}
                 multiline
                 style={[
                   styles.liveProse,
@@ -604,11 +631,12 @@ export function QuickCaptureOverlay() {
 
               {/* Clean 4-Action Thumb Bar: X, Keyboard, Pause, ✓ Save */}
               <View style={styles.controlBar}>
-                <View style={styles.leftIcons}>
+                <View style={[styles.leftIcons, saving && { opacity: 0.35 }]}>
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel="Cancel capture"
                     onPress={handleCancel}
+                    disabled={saving}
                     hitSlop={10}
                     style={styles.iconAction}
                   >
@@ -618,6 +646,7 @@ export function QuickCaptureOverlay() {
                     accessibilityRole="button"
                     accessibilityLabel="Switch to typing"
                     onPress={() => switchMode('text')}
+                    disabled={saving}
                     hitSlop={10}
                     style={styles.iconAction}
                   >
@@ -627,6 +656,7 @@ export function QuickCaptureOverlay() {
                     accessibilityRole="button"
                     accessibilityLabel={recState === 'recording' ? 'Pause recording' : 'Resume recording'}
                     onPress={togglePause}
+                    disabled={saving}
                     hitSlop={10}
                     style={styles.iconAction}
                   >
@@ -652,7 +682,7 @@ export function QuickCaptureOverlay() {
                       { color: c.accentText, fontFamily: f.sansSemiBold },
                     ]}
                   >
-                    {saving ? (isWhisperActive ? 'Whisper…' : 'Saving') : 'Save'}
+                    {saving ? (isWhisperActive ? 'Whisper…' : 'Saving…') : 'Save'}
                   </Text>
                 </Pressable>
               </View>
@@ -738,7 +768,7 @@ export function QuickCaptureOverlay() {
                       },
                     ]}
                   >
-                    {saving ? (isWhisperActive ? 'Whisper…' : 'Saving') : 'Save'}
+                    {saving ? 'Saving…' : 'Save'}
                   </Text>
                 </Pressable>
               </View>

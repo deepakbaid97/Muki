@@ -1,5 +1,4 @@
 import { CloudConsentRequiredError, ValidationError } from '../../core/domain/errors';
-import { PrivacySettings } from '../../core/domain/types';
 import { AiLabsConfig } from './types';
 
 const PRIVATE_IP_PATTERNS = [
@@ -40,19 +39,18 @@ export function assertLocalPrivateEndpoint(rawUrl: string): string {
 /**
  * Ensures cloud endpoints use HTTPS and are strictly gated by BOTH:
  * 1) Master AI Labs switch ON
- * 2) Explicit Cloud AI Privacy Consent ON
+ * 2) Isolated AI Labs `allowCloudRequests` opt-in ON
  */
 export function assertCloudLabsCallAllowed(
   rawUrl: string,
   labs: AiLabsConfig,
-  privacy: PrivacySettings,
   operation: string
 ): string {
   if (!labs.enabled) {
     throw new CloudConsentRequiredError(`${operation} (AI Labs disabled)`);
   }
-  if (!privacy.cloudAiEnabled) {
-    throw new CloudConsentRequiredError(`${operation} (Cloud AI disabled in Privacy Settings)`);
+  if (!labs.allowCloudRequests) {
+    throw new CloudConsentRequiredError(`${operation} (External lab requests disabled)`);
   }
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
   let parsed: URL;

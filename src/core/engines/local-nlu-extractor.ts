@@ -362,16 +362,39 @@ function cleanActionTitle(raw: string): string {
   return capitalized.length > 76 ? `${capitalized.slice(0, 73)}...` : capitalized;
 }
 
+/** Explicit personal-intent cues (e.g. "I need to...", "don't forget to...", "it's a task...") */
+const EXPLICIT_TASK_INTENT_RE =
+  /\b(i\s+need\s+to|i\s+want\s+to|i'd\s+like\s+to|i\s+plan\s+to|i'm\s+going\s+to|i\s+should|i\s+have\s+to|i\s+must|don't\s+forget\s+to|remember\s+to|it(?:'s|\s+is)\s+a\s+task\b|todo:|task:)/i;
+
+/** Direct action verbs & everyday chores (e.g. "pick out the trash", "take out garbage", "buy milk") */
+const DIRECT_ACTION_VERB_RE =
+  /\b(buy|call|send|finish|schedule|discuss|clean|wash|wipe|tidy|organize|fix|repair|replace|check|order|pay|cancel|renew|book|return|cook|water|feed|charge|pack|prepare|submit|update|reply\s+to|follow\s+up|pick\s+up|pick\s+out|take\s+out|throw\s+out|throw\s+away|drop\s+off|put\s+away|talk\s+to|meet)\s+\w+/i;
+
+/** Implicit time-sensitive cues (e.g. "vegetables are spoiling in the fridge", "running out of milk") */
+const IMPLICIT_URGENT_ACTION_RE =
+  /\b(spoiling|going\s+bad|rotting|expiring|about\s+to\s+expire|running\s+(?:low|out)|almost\s+out\s+of|needs?\s+(?:fixing|cleaning|washing|replacing|charging|refilling|to\s+be\s+\w+))\b/i;
+
+function isActionableTaskText(lower: string): boolean {
+  return (
+    EXPLICIT_TASK_INTENT_RE.test(lower) ||
+    DIRECT_ACTION_VERB_RE.test(lower) ||
+    IMPLICIT_URGENT_ACTION_RE.test(lower)
+  );
+}
+
 function inferPriority(text: string): TaskPriority {
   const lower = text.toLowerCase();
   if (/\burgent|asap|immediately|critical\b/.test(lower)) return 'urgent';
-  if (/\bimportant|promised|must|deadline|client|presentation\b/.test(lower)) return 'high';
+  if (/\bimportant|promised|must|deadline|client|presentation|spoiling|rotting|expiring\b/.test(lower)) {
+    return 'high';
+  }
   if (/\bsomeday|maybe|when\s+free|low\s+priority\b/.test(lower)) return 'low';
   return 'medium';
 }
 
 function estimateDurationMinutes(title: string): number {
   const lower = title.toLowerCase();
+  if (/\b(pick\s+out|take\s+out|throw\s+out|throw\s+away|water|feed|pay)\b/.test(lower)) return 15;
   if (/\bcall|text|email|buy|pick\s+up|send\b/.test(lower)) return 20;
   if (/\bresearch|review|draft|outline|meet|talk|discuss\b/.test(lower)) return 45;
   if (/\bfinish|build|presentation|design|write|prepare\b/.test(lower)) return 60;
@@ -454,10 +477,7 @@ export class LocalNluExtractor implements ExtractionProvider {
       /\b(passport|wifi\s+password|serial\s+number|blood\s+type|license|born\s+on|address\s+is|code\s+is|parked\s+(?:at|in|on|near)|parking\s+(?:spot|bay|level|pillar|lot)|locker\s+(?:pin|code|number)|pin\s+is|gate\s+code|door\s+code|passcode|plate\s+number|room\s+number|seat\s+number|shoe\s+size|shirt\s+size|allergic\s+to)\b/i.test(
         lower
       );
-    const isTaskStatement =
-      /\b(i\s+need\s+to|i\s+want\s+to|i'd\s+like\s+to|i\s+plan\s+to|i'm\s+going\s+to|i\s+should|i\s+have\s+to|i\s+must|todo:|buy\s+\w+|call\s+\w+|send\s+\w+|finish\s+\w+|pick\s+up|talk\s+to\s+\w+|meet\s+\w+|schedule\s+\w+|discuss\s+\w+)\b/i.test(
-        lower
-      );
+    const isTaskStatement = isActionableTaskText(lower);
 
     // Determine primary category cleanly
     let primaryCategory: MemoryCategory = 'note';
@@ -508,10 +528,7 @@ export class LocalNluExtractor implements ExtractionProvider {
         /\b(meet\s+(?:my|with|up\s+with|[a-z]+)|meeting\s+with|talk\s+to\s+(?:my|[a-z]+)|catch\s+up\s+with|dinner\s+with|lunch\s+with|flight\s+to|appointment\s+at|conference\s+on)\b/i.test(
           cLower
         );
-      const cIsTaskStatement =
-        /\b(i\s+need\s+to|i\s+want\s+to|i'd\s+like\s+to|i\s+plan\s+to|i'm\s+going\s+to|i\s+should|i\s+have\s+to|i\s+must|todo:|buy\s+\w+|call\s+\w+|send\s+\w+|finish\s+\w+|pick\s+up|talk\s+to\s+\w+|meet\s+\w+|schedule\s+\w+|discuss\s+\w+)\b/i.test(
-          cLower
-        );
+      const cIsTaskStatement = isActionableTaskText(cLower);
       const cIsFact =
         /\b(passport|wifi\s+password|serial\s+number|blood\s+type|license|born\s+on|address\s+is|code\s+is|parked\s+(?:at|in|on|near)|parking\s+(?:spot|bay|level|pillar|lot)|locker\s+(?:pin|code|number)|pin\s+is|gate\s+code|door\s+code|passcode|plate\s+number|room\s+number|seat\s+number)\b/i.test(
           cLower
