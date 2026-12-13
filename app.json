@@ -11,19 +11,23 @@
       "bundleIdentifier": "app.muki.assistant",
       "supportsTablet": true,
       "infoPlist": {
-        "NSMicrophoneUsageDescription": "Muki records voice notes only when you explicitly start voice capture. Your audio stays on your device."
+        "NSMicrophoneUsageDescription": "Muki uses the microphone only when you explicitly capture a voice thought.",
+        "NSSpeechRecognitionUsageDescription": "Muki transcribes your voice thoughts privately on your device."
       }
     },
     "android": {
       "package": "app.muki.assistant",
-      "versionCode": 1,
       "adaptiveIcon": {
         "backgroundColor": "#FCF9F0",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS"
+      ]
     },
     "web": {
       "bundler": "metro",
@@ -88,6 +92,11 @@
           }
         }
       ]
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "27aebdda-083a-4012-a303-56280c6121f0"
+      }
+    }
   }
 }
