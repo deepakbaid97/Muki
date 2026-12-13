@@ -15,7 +15,6 @@ export function ReviewSheetModal() {
     theme,
     memories,
     reminders,
-    places,
     suggestedRelations,
     openMemoryDetail,
     service,
@@ -39,20 +38,10 @@ export function ReviewSheetModal() {
     showToast(decision === 'accepted' ? 'Linked' : 'Dismissed');
   };
 
-  const handleSetHome = async (reminderId: string) => {
-    let home = places.find((p) => p.kind === 'home');
-    if (!home) {
-      home = await service.savePlace({
-        label: 'Home',
-        kind: 'home',
-        latitude: 37.7749,
-        longitude: -122.4194,
-        address: 'Saved Home Place',
-      });
-    }
-    await service.resolveLocationReminder(reminderId, home.id);
+  const handleDismissReminder = async (reminderId: string) => {
+    await service.completeReminder(reminderId);
     await refreshAll();
-    showToast('Home saved');
+    showToast('Reminder marked done');
   };
 
   return (
@@ -116,16 +105,16 @@ export function ReviewSheetModal() {
                     {rem.title}
                   </Text>
                   <Text style={[styles.rowSub, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-                    Confirm location for {rem.placeLabel ?? 'Home'}
+                    Note for {rem.placeLabel ?? 'Home'}
                   </Text>
                 </View>
                 {rem.triggerType === 'location' && (
                   <Pressable
-                    onPress={() => handleSetHome(rem.id)}
+                    onPress={() => handleDismissReminder(rem.id)}
                     style={[styles.smallPill, { backgroundColor: c.accent }]}
                   >
                     <Text style={[styles.smallPillText, { color: c.accentText, fontFamily: f.sansSemiBold }]}>
-                      Set Home
+                      Done
                     </Text>
                   </Pressable>
                 )}

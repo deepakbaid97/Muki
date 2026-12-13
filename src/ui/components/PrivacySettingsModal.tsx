@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
+  Linking,
   Modal,
   Platform,
   Pressable,
@@ -9,7 +10,6 @@ import {
   StyleSheet,
   Switch,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -43,7 +43,7 @@ import {
   isWhisperModelDownloaded,
   isWhisperNativeAvailable,
 } from '../../adapters/native/whisper-on-device';
-import { APP_VERSION } from '../../core/domain/app-meta';
+import { APP_VERSION, PRIVACY_POLICY_URL, SUPPORT_URL } from '../../core/domain/app-meta';
 import { PrivacySettings, WhisperModelId } from '../../core/domain/types';
 import { ActiveSemanticModelId } from '../../core/ports/interfaces';
 import { SemanticIndexStatus } from '../../core/usecases/memory-index-coordinator';
@@ -55,7 +55,6 @@ export function PrivacySettingsModal() {
     settingsOpen,
     setSettingsOpen,
     privacySettings,
-    places,
     service,
     theme,
     overlayState,
@@ -66,8 +65,6 @@ export function PrivacySettingsModal() {
 
   const [exportedPreview, setExportedPreview] = useState<string | null>(null);
   const [confirmWipe, setConfirmWipe] = useState(false);
-  const [placeLabel, setPlaceLabel] = useState('Home');
-  const [placeAddress, setPlaceAddress] = useState('');
   const [downloadingModel, setDownloadingModel] = useState<WhisperModelId | null>(null);
   const [whisperProgress, setWhisperProgress] = useState<number | null>(null);
   const [whisperStatusMsg, setWhisperStatusMsg] = useState<string | null>(null);
@@ -178,26 +175,6 @@ export function PrivacySettingsModal() {
       showToast('Sample memories hidden');
     }
     await refreshAll();
-  };
-
-  const handleSavePlace = async () => {
-    const label = placeLabel.trim() || 'Home';
-    const kind =
-      label.toLowerCase() === 'home'
-        ? 'home'
-        : label.toLowerCase() === 'office'
-          ? 'office'
-          : 'custom';
-    await service.savePlace({
-      label,
-      kind,
-      latitude: 37.7749,
-      longitude: -122.4194,
-      address: placeAddress.trim() || `${label} saved coordinates`,
-    });
-    setPlaceAddress('');
-    await refreshAll();
-    showToast(`Saved "${label}" for location reminders`);
   };
 
   const handleExport = async () => {
@@ -862,54 +839,6 @@ export function PrivacySettingsModal() {
               </View>
             </View>
 
-            {/* Saved Places */}
-            <View style={[styles.card, { backgroundColor: c.bg, borderColor: c.border }]}>
-              <Text style={[styles.cardTitle, { color: c.textPrimary }]}>
-                Saved Places (Opt-In Location Reminders)
-              </Text>
-              {places.length === 0 ? (
-                <Text style={[styles.bodySmall, { color: c.textMuted }]}>
-                  No places saved yet. Add Home or Office below to activate location reminders.
-                </Text>
-              ) : (
-                places.map((p) => (
-                  <View key={p.id} style={styles.rowBetween}>
-                    <Text style={[styles.bodySmall, { color: c.textPrimary }]}>
-                      {p.label} — {p.address}
-                    </Text>
-                  </View>
-                ))
-              )}
-              <View style={styles.rowGap}>
-                <TextInput
-                  value={placeLabel}
-                  onChangeText={setPlaceLabel}
-                  placeholder="Label (Home / Office)"
-                  placeholderTextColor={c.textMuted}
-                  style={[
-                    styles.input,
-                    { flex: 1, backgroundColor: c.surface, borderColor: c.border, color: c.textPrimary },
-                  ]}
-                />
-                <TextInput
-                  value={placeAddress}
-                  onChangeText={setPlaceAddress}
-                  placeholder="Address or area"
-                  placeholderTextColor={c.textMuted}
-                  style={[
-                    styles.input,
-                    { flex: 1.4, backgroundColor: c.surface, borderColor: c.border, color: c.textPrimary },
-                  ]}
-                />
-                <Pressable
-                  onPress={handleSavePlace}
-                  style={[styles.pillBtn, { backgroundColor: c.accent, borderColor: c.accent }]}
-                >
-                  <Text style={[styles.pillText, { color: c.accentText }]}>Save</Text>
-                </Pressable>
-              </View>
-            </View>
-
             {/* Data Portability & Deletion */}
             <View style={[styles.card, { backgroundColor: c.bg, borderColor: c.border }]}>
               <Text style={[styles.cardTitle, { color: c.textPrimary }]}>
@@ -948,7 +877,7 @@ export function PrivacySettingsModal() {
               )}
             </View>
 
-            {/* About Muki & Open-Source Model Attributions */}
+            {/* About Muki & Legal */}
             <View style={[styles.card, { backgroundColor: c.bg, borderColor: c.border }]}>
               <View style={styles.rowBetween}>
                 <Text style={[styles.cardTitle, { color: c.textPrimary }]}>About Muki</Text>
@@ -959,6 +888,34 @@ export function PrivacySettingsModal() {
                 semantic search models (Whisper.cpp, BGE, E5, Qwen, Gemma) are downloaded directly
                 from HuggingFace over HTTPS only when you request them.
               </Text>
+              <View style={styles.rowGap}>
+                <Pressable
+                  onPress={() => {
+                    Linking.openURL(PRIVACY_POLICY_URL).catch(() => {
+                      showToast('Could not open Privacy Policy link');
+                    });
+                  }}
+                  style={[styles.pillBtn, { backgroundColor: c.surface, borderColor: c.border }]}
+                >
+                  <Ionicons name="document-text-outline" size={14} color={c.accent} />
+                  <Text style={[styles.pillText, { color: c.accent, textTransform: 'none' }]}>
+                    Privacy Policy
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    Linking.openURL(SUPPORT_URL).catch(() => {
+                      showToast('Could not open Support link');
+                    });
+                  }}
+                  style={[styles.pillBtn, { backgroundColor: c.surface, borderColor: c.border }]}
+                >
+                  <Ionicons name="help-circle-outline" size={14} color={c.textSecondary} />
+                  <Text style={[styles.pillText, { color: c.textSecondary, textTransform: 'none' }]}>
+                    Support & Feedback
+                  </Text>
+                </Pressable>
+              </View>
             </View>
           </ScrollView>
         </View>

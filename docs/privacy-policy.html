@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Muki — Privacy Policy</title>
+  <style>
+    :root {
+      --bg: #FCF9F0;
+      --surface: #FFFFFF;
+      --border: #ECE8E1;
+      --text: #191816;
+      --muted: #5D6E74;
+      --accent: #244C58;
+      --terracotta: #A0471D;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    main {
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 40px 20px 72px;
+    }
+    header {
+      margin-bottom: 28px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+    }
+    .eyebrow {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--terracotta);
+      margin-bottom: 8px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 32px;
+      line-height: 1.2;
+      color: var(--accent);
+    }
+    .meta {
+      margin: 0;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .summary-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: 14px;
+      padding: 18px 20px;
+      margin: 24px 0 32px;
+    }
+    .summary-card strong { color: var(--accent); }
+    h2 {
+      margin: 28px 0 10px;
+      font-size: 20px;
+      color: var(--accent);
+    }
+    p, li { color: var(--text); font-size: 15px; }
+    ul { padding-left: 20px; }
+    li { margin-bottom: 8px; }
+    a { color: var(--accent); }
+    code {
+      background: #EFECE5;
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-size: 13px;
+    }
+    footer {
+      margin-top: 44px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <span class="eyebrow">Muki · Quietly Remembered</span>
+      <h1>Privacy Policy</h1>
+      <p class="meta">Effective Date: December 13, 2026 &nbsp;·&nbsp; Package ID: <code>app.muki.assistant</code></p>
+    </header>
+
+    <div class="summary-card">
+      <strong>Short version:</strong> Muki is an offline-first personal voice notes and memory assistant.
+      We do not require an account, we do not operate backend servers that store your notes or audio,
+      and we do not collect analytics, crash telemetry, or advertising identifiers. Your thoughts stay on your device.
+    </div>
+
+    <h2>1. Data Stored on Your Device</h2>
+    <p>Everything you create in Muki is stored locally in your device's private app sandbox:</p>
+    <ul>
+      <li><strong>Notes, tasks, reminders, and links:</strong> Stored in a local SQLite database on your device.</li>
+      <li><strong>Voice recordings:</strong> Stored locally in your device's private Muki audio directory.</li>
+      <li><strong>No cloud auto-backup:</strong> Android Auto Backup is disabled (<code>allowBackup="false"</code>) so your private notes and audio are not automatically uploaded to third-party cloud backups without your explicit export.</li>
+      <li><strong>Optional API keys (AI Labs):</strong> If you choose to enter an API key inside Experimental AI Labs, it is stored exclusively in Android Keystore / iOS Keychain via hardware-backed encrypted storage and is never included in JSON backups.</li>
+    </ul>
+
+    <h2>2. Data We Collect</h2>
+    <p><strong>None.</strong> Muki's developer does not collect, access, sell, or share any personal data, voice recordings, transcripts, usage analytics, or device identifiers. Muki contains no advertisements and no third-party tracking SDKs.</p>
+
+    <h2>3. Device Permissions &amp; Why They Are Requested</h2>
+    <ul>
+      <li><strong>Microphone (<code>RECORD_AUDIO</code>):</strong> Requested only when you tap to record a voice note or enable the Floating Voice Badge. Audio is recorded solely during active user-initiated capture.</li>
+      <li><strong>Notifications (<code>POST_NOTIFICATIONS</code>):</strong> Used to deliver time-based reminders you create and to display the required status notification when you explicitly turn on the Floating Voice Badge.</li>
+      <li><strong>Display Over Other Apps &amp; Foreground Service (<code>SYSTEM_ALERT_WINDOW</code>, <code>FOREGROUND_SERVICE_SPECIAL_USE</code>, <code>FOREGROUND_SERVICE_MICROPHONE</code>):</strong> Strictly optional and off by default. Used only if you manually enable the Floating Voice Badge so you can tap to record a quick offline voice note from any screen.</li>
+      <li><strong>Internet (<code>INTERNET</code>):</strong> Muki works 100% offline by default. Network access is used only when you explicitly request one of the optional actions in Section 4 below.</li>
+    </ul>
+
+    <h2>4. Optional User-Initiated Network Features</h2>
+    <ul>
+      <li><strong>Optional Offline AI Model Downloads:</strong> If you choose to download an offline Whisper transcription model, semantic search embedding model (BGE / E5), or on-device GGUF model, Muki downloads the open-source model file over encrypted HTTPS directly from HuggingFace. No notes or personal data are sent during model downloads.</li>
+      <li><strong>Optional Experimental AI Labs (Off by Default):</strong> Muki includes an optional, disabled-by-default developer sandbox ("Advanced · Experimental AI Labs"). If you explicitly turn it on, enable external requests, and supply your own API key, note text you capture is sent directly over HTTPS from your device to the provider you chose (such as OpenAI, Google Gemini, OpenRouter, or a custom endpoint) solely to classify that note. Your requests are governed by that provider's privacy policy and never pass through Muki servers.</li>
+    </ul>
+
+    <h2>5. Data Portability &amp; Complete Deletion</h2>
+    <ul>
+      <li><strong>Export your data:</strong> Open <em>Privacy &amp; Preferences → Export JSON Backup</em> at any time to export and save/share your local memories in JSON format.</li>
+      <li><strong>Delete all data:</strong> Open <em>Privacy &amp; Preferences → Delete All Data</em> to permanently erase all local memories, voice recordings, reminders, downloaded AI models, and any AI Labs keys stored in Keystore. Uninstalling Muki also deletes all local app data.</li>
+    </ul>
+
+    <h2>6. Children's Privacy</h2>
+    <p>Muki is not directed to children under the age of 13, and we do not knowingly collect personal information from children.</p>
+
+    <h2>7. Changes to This Policy</h2>
+    <p>If we update this Privacy Policy, we will revise the Effective Date above and publish the updated policy at this URL.</p>
+
+    <h2>8. Contact &amp; Support</h2>
+    <p>If you have questions about Muki or this Privacy Policy, please contact the developer via the Muki support page:
+      <a href="https://github.com/deepakbaid97/Muki/issues">https://github.com/deepakbaid97/Muki/issues</a>.
+    </p>
+
+    <footer>
+      &copy; 2026 Deepak Baid · Muki
+    </footer>
+  </main>
+</body>
+</html>

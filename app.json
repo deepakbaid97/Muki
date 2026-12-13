@@ -11,9 +11,7 @@
       "bundleIdentifier": "app.muki.assistant",
       "supportsTablet": true,
       "infoPlist": {
-        "NSMicrophoneUsageDescription": "Muki records voice notes only when you explicitly start voice capture. Your audio stays on your device.",
-        "NSLocationWhenInUseUsageDescription": "Muki uses your location only to trigger location-based reminders you explicitly create.",
-        "NSLocationAlwaysAndWhenInUseUsageDescription": "Optional: allows Muki to deliver location reminders you explicitly enabled when arriving at or leaving saved places."
+        "NSMicrophoneUsageDescription": "Muki records voice notes only when you explicitly start voice capture. Your audio stays on your device."
       }
     },
     "android": {
@@ -35,7 +33,8 @@
       [
         "expo-audio",
         {
-          "microphonePermission": "Muki records audio only when you tap to capture a voice note."
+          "microphonePermission": "Muki records audio only when you tap to capture a voice note.",
+          "enableBackgroundPlayback": false
         }
       ],
       "expo-secure-store",
@@ -57,6 +56,7 @@
       "./plugins/withWindowsCmakeFix.cjs",
       "./plugins/withPixelQuickCapture.cjs",
       "./plugins/withFloatingVoiceOverlay.cjs",
+      "./plugins/withAndroidPrivacyManifest.cjs",
       "llama.rn",
       [
         "expo-splash-screen",

@@ -24,7 +24,6 @@ export function WeekScreen() {
     availableMinutes,
     setAvailableMinutes,
     reminders,
-    places,
     service,
     refreshAll,
     openMemoryDetail,
@@ -51,22 +50,6 @@ export function WeekScreen() {
     await service.updateTaskStatus(taskId, 'completed');
     await refreshAll();
     showToast('Done');
-  };
-
-  const handleSetHome = async (reminderId: string) => {
-    let home = places.find((p) => p.kind === 'home');
-    if (!home) {
-      home = await service.savePlace({
-        label: 'Home',
-        kind: 'home',
-        latitude: 37.7749,
-        longitude: -122.4194,
-        address: 'Saved Home Place',
-      });
-    }
-    await service.resolveLocationReminder(reminderId, home.id);
-    await refreshAll();
-    showToast('Home saved · Reminder active');
   };
 
   const handleCompleteReminder = async (id: string) => {
@@ -317,7 +300,7 @@ export function WeekScreen() {
 
                 {needsHome ? (
                   <Pressable
-                    onPress={() => handleSetHome(rem.id)}
+                    onPress={() => handleCompleteReminder(rem.id)}
                     style={[styles.actionPill, { backgroundColor: c.surfaceElevated }]}
                   >
                     <Text
@@ -326,7 +309,7 @@ export function WeekScreen() {
                         { color: c.textPrimary, fontFamily: f.sansSemiBold },
                       ]}
                     >
-                      Set Home
+                      Done
                     </Text>
                   </Pressable>
                 ) : (
