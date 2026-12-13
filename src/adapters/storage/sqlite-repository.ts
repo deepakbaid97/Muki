@@ -73,6 +73,13 @@ export class SqliteMukiRepository implements MukiRepository {
     return this.schemaVersion;
   }
 
+  /**
+   * Shared WAL database handle for segregated SQLite adapters (e.g. SqliteVectorIndexRepository).
+   */
+  getDatabase(): SQLite.SQLiteDatabase | null {
+    return this.db;
+  }
+
   async saveMemory(memory: Memory): Promise<void> {
     const db = this.requireDb();
     await db.runAsync(
@@ -407,6 +414,7 @@ export class SqliteMukiRepository implements MukiRepository {
       DELETE FROM projects;
       DELETE FROM commitments;
       DELETE FROM app_settings;
+      DELETE FROM memory_embeddings;
     `);
   }
 }

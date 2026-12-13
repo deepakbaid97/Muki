@@ -193,11 +193,27 @@ export interface CommitmentRecord {
 
 export type VoiceEngineMode = 'device-builtin' | 'whisper-on-device';
 export type WhisperModelId = 'tiny.en' | 'base' | 'small';
+export type SemanticSearchModelId = 'off' | 'bge-small-en' | 'multilingual-e5-small';
+
+export interface MemoryEmbeddingChunk {
+  readonly chunkId: string;
+  readonly memoryId: string;
+  readonly chunkIndex: number;
+  readonly chunkText: string;
+  readonly contentHash: string;
+  readonly modelId: Exclude<SemanticSearchModelId, 'off'>;
+  readonly dimensions: number;
+  readonly vectorInt8: Uint8Array;
+  readonly vectorScale: number;
+  readonly isDemo: boolean;
+  readonly createdAt: string;
+}
 
 export interface PrivacySettings {
   readonly localModelMode: 'offline-builtin' | 'local-ollama';
   readonly voiceEngine: VoiceEngineMode;
   readonly whisperModelId: WhisperModelId;
+  readonly semanticSearchModelId: SemanticSearchModelId;
   readonly ollamaBaseUrl: string;
   readonly locationRemindersEnabled: boolean;
   readonly themePreference: 'system' | 'light' | 'dark';
@@ -210,6 +226,7 @@ export const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = {
   localModelMode: 'offline-builtin',
   voiceEngine: 'device-builtin',
   whisperModelId: 'base',
+  semanticSearchModelId: 'off',
   ollamaBaseUrl: 'http://127.0.0.1:11434',
   locationRemindersEnabled: false,
   themePreference: 'system',

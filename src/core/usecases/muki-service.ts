@@ -27,9 +27,12 @@ import { GroundedAssistantEngine } from '../engines/grounded-assistant';
 import { HybridSearchEngine } from '../engines/hybrid-search';
 import { PlanningEngine } from '../engines/planning-engine';
 import { RelationSuggester } from '../engines/relation-suggester';
+import { contentTokens } from '../engines/text-utils';
+import { ThreeLeggedRetriever } from '../engines/three-legged-retriever';
 import {
   AudioVaultPort,
   ClockPort,
+  EmbeddingProvider,
   ExtractionProvider,
   GeofencePort,
   IdGeneratorPort,
@@ -37,6 +40,7 @@ import {
   NotificationPort,
   TranscriptionProvider,
   VaultAiEnhancer,
+  VectorIndexRepository,
 } from '../ports/interfaces';
 import {
   assertAiOriginAllowed,
@@ -44,6 +48,7 @@ import {
   validateExtractionResult,
   validateExportBundle,
 } from '../security/privacy-guard';
+import { MemoryIndexCoordinator, SemanticIndexStatus } from './memory-index-coordinator';
 
 export interface MukiServiceDeps {
   readonly repo: MukiRepository;
@@ -56,6 +61,9 @@ export interface MukiServiceDeps {
   readonly ids: IdGeneratorPort;
   /** Optional Tier 2 seam: never invoked unless explicitly registered and enabled */
   readonly vaultAiEnhancer?: VaultAiEnhancer;
+  /** Optional Leg 3 on-device dense embedding provider + Int8 vector index (DIP) */
+  readonly embeddingProvider?: EmbeddingProvider;
+  readonly vectorIndex?: VectorIndexRepository;
 }
 
 export interface VoiceCaptureInput {
@@ -82,8 +90,25 @@ export class MukiService {
   private readonly assistantEngine = new GroundedAssistantEngine(this.searchEngine);
   private readonly planningEngine = new PlanningEngine();
   private readonly relationSuggester = new RelationSuggester();
+  private readonly retriever: ThreeLeggedRetriever | null;
+  private readonly indexCoordinator: MemoryIndexCoordinator | null;
 
-  constructor(private readonly deps: MukiServiceDeps) {}
+  constructor(private readonly deps: MukiServiceDeps) {
+    if (deps.embeddingProvider && deps.vectorIndex) {
+      this.retriever = new ThreeLeggedRetriever(
+        this.searchEngine,
+        deps.embeddingProvider,
+        deps.vectorIndex
+      );
+      this.indexCoordinator = new MemoryIndexCoordinator(
+        deps.embeddingProvider,
+        deps.vectorIndex
+      );
+    } else {
+      this.retriever = null;
+      this.indexCoordinator = null;
+    }
+  }
 
   async initialize(): Promise<void> {
     await this.deps.repo.initialize();
@@ -331,11 +356,13 @@ export class MukiService {
             updatedAt: nowIso,
           };
           await this.deps.repo.saveMemory(updatedList);
+          this.indexCoordinator?.enqueueIndexMemory(updatedList).catch(() => {});
 
           // Remove the temporary text-only capture shell so only ONE living list exists.
           // If original audio exists, preserve it untouched (Rule: never silently delete user audio).
           if (!workingMemory.audioAssetId) {
             await this.deps.repo.deleteMemory(workingMemory.id);
+            await this.indexCoordinator?.removeMemory(workingMemory.id);
           } else {
             await this.deps.repo.saveMemory({
               ...workingMemory,
@@ -557,6 +584,7 @@ export class MukiService {
         updatedAt: nowIso,
       };
       await this.deps.repo.saveMemory(finalMemory);
+      this.indexCoordinator?.enqueueIndexMemory(finalMemory).catch(() => {});
 
       // Suggest candidate relations (NEVER silently accepted)
       const suggestedRelations = await this.recomputeSuggestions(finalMemory.id);
@@ -650,16 +678,22 @@ export class MukiService {
 
     const updatedContent =
       patch.content !== undefined ? sanitizeUserText(patch.content) : existing.content;
+    const contentChanged = patch.content !== undefined && updatedContent !== existing.content;
     const updated: Memory = {
       ...existing,
       title: patch.title !== undefined ? patch.title.trim() || existing.title : existing.title,
       content: updatedContent,
       category: patch.category ?? existing.category,
       categorySource: patch.category ? 'user' : existing.categorySource,
+      aiSummary: contentChanged ? null : existing.aiSummary,
+      aiKeywords: contentChanged
+        ? Array.from(new Set(contentTokens(updatedContent))).slice(0, 12)
+        : existing.aiKeywords,
       needsReview: patch.needsReview ?? existing.needsReview,
       updatedAt: this.deps.clock.nowIso(),
     };
     await this.deps.repo.saveMemory(updated);
+    this.indexCoordinator?.enqueueIndexMemory(updated).catch(() => {});
     return updated;
   }
 
@@ -685,6 +719,7 @@ export class MukiService {
       await this.deps.repo.markAudioDeleted(memory.audioAssetId, this.deps.clock.nowIso());
     }
     await this.deps.repo.deleteMemory(memoryId);
+    await this.indexCoordinator?.removeMemory(memoryId);
   }
 
   async getMemory(memoryId: string): Promise<Memory | null> {
@@ -902,9 +937,50 @@ export class MukiService {
     return this.deps.repo.listCommitments({ includeDemo: includeDemo ?? settings.showDemoData });
   }
 
-  async search(query: string): Promise<SearchHit[]> {
-    const memories = await this.listMemories();
-    return this.searchEngine.search(query, memories);
+  async search(
+    query: string,
+    options?: { includeSemantic?: boolean; limit?: number }
+  ): Promise<SearchHit[]> {
+    const [memories, settings] = await Promise.all([
+      this.listMemories(),
+      this.deps.repo.getPrivacySettings(),
+    ]);
+    if (this.retriever) {
+      return this.retriever.search(query, memories, {
+        limit: options?.limit ?? 12,
+        includeDemo: settings.showDemoData,
+        includeSemantic: options?.includeSemantic ?? true,
+      });
+    }
+    return this.searchEngine.search(query, memories, options?.limit ?? 12);
+  }
+
+  async getSemanticIndexStatus(): Promise<SemanticIndexStatus> {
+    const [memories, settings] = await Promise.all([
+      this.listMemories(),
+      this.deps.repo.getPrivacySettings(),
+    ]);
+    if (!this.indexCoordinator) {
+      return {
+        ready: false,
+        modelId: 'none',
+        indexedMemories: 0,
+        totalEligibleMemories: memories.filter((m) => m.content.trim().length > 0).length,
+        isBackfilling: false,
+      };
+    }
+    return this.indexCoordinator.getStatus(memories, { includeDemo: settings.showDemoData });
+  }
+
+  async backfillSemanticIndex(options?: {
+    onProgress?: (indexedDelta: number) => void;
+  }): Promise<number> {
+    if (!this.indexCoordinator) return 0;
+    const memories = await this.deps.repo.listMemories({ includeDemo: true });
+    return this.indexCoordinator.backfillMissing(memories, {
+      batchSize: 5,
+      onProgress: options?.onProgress,
+    });
   }
 
   async askAssistant(
@@ -921,6 +997,14 @@ export class MukiService {
     ]);
 
     const cleanQuestion = sanitizeUserText(question);
+    const precomputedHits = this.retriever
+      ? await this.retriever.search(cleanQuestion, memories, {
+          limit: 8,
+          includeDemo: settings.showDemoData,
+          includeSemantic: true,
+        })
+      : undefined;
+
     const baseAnswer = this.assistantEngine.answer({
       question: cleanQuestion,
       history,
@@ -930,6 +1014,7 @@ export class MukiService {
       reminders,
       relations,
       now: this.deps.clock.now(),
+      precomputedHits,
     });
 
     // Optional Tier 2 enhancer seam (fail-closed: always falls back to grounded offline answer)
@@ -1018,6 +1103,7 @@ export class MukiService {
     await this.deps.notifications.cancelAll();
     await this.deps.geofences.unregisterAll();
     await this.deps.audioVault.wipeAll();
+    await this.indexCoordinator?.wipeIndex();
     await this.deps.repo.wipeAllData();
   }
 

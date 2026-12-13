@@ -5,6 +5,7 @@ import {
   ExtractionResult,
   Memory,
   MemoryCategory,
+  MemoryEmbeddingChunk,
   MemoryRelation,
   PersonEntity,
   PrivacySettings,
@@ -12,6 +13,7 @@ import {
   ProjectEntity,
   ReminderItem,
   SavedPlace,
+  SemanticSearchModelId,
   TaskItem,
 } from '../domain/types';
 
@@ -81,6 +83,58 @@ export interface SecureVaultPort {
   setSecret(key: string, value: string): Promise<void>;
   getSecret(key: string): Promise<string | null>;
   deleteSecret(key: string): Promise<void>;
+}
+
+export type ActiveSemanticModelId = Exclude<SemanticSearchModelId, 'off'>;
+
+/**
+ * Segregated Port (ISP/DIP) for computing dense semantic embeddings on-device.
+ * Implementations (e.g. LlamaRnEmbeddingAdapter or NoopEmbeddingProvider) are
+ * cleanly substitutable (LSP).
+ */
+export interface EmbeddingProvider {
+  readonly modelId: ActiveSemanticModelId | 'none';
+  readonly dimensions: number;
+  readonly minCosineThreshold: number;
+  isReady(): Promise<boolean>;
+  embedPassage(text: string): Promise<Float32Array | null>;
+  embedQuery(text: string): Promise<Float32Array | null>;
+  release(): Promise<void>;
+}
+
+/**
+ * Segregated Port (ISP) for persisting and scanning Int8-quantized memory vectors.
+ * Kept separate from MukiRepository so vector storage can evolve independently.
+ */
+export interface VectorIndexRepository {
+  upsertChunks(chunks: readonly MemoryEmbeddingChunk[]): Promise<void>;
+  deleteChunksForMemory(memoryId: string): Promise<void>;
+  listChunksByModel(
+    modelId: ActiveSemanticModelId,
+    options?: { includeDemo?: boolean }
+  ): Promise<readonly MemoryEmbeddingChunk[]>;
+  getMemoryContentHash(
+    memoryId: string,
+    modelId: ActiveSemanticModelId
+  ): Promise<string | null>;
+  countIndexedMemories(
+    modelId: ActiveSemanticModelId,
+    options?: { includeDemo?: boolean }
+  ): Promise<number>;
+  wipeIndex(): Promise<void>;
+}
+
+export type NativeModelSlot = 'whisper' | 'embedding' | 'llm';
+
+/**
+ * Coordinates exclusive native RAM ownership across on-device inference engines
+ * (Whisper, Embeddings, optional Labs LLM) so 4-6 GB Android devices never OOM.
+ */
+export interface NativeModelLeaseManager {
+  acquire(slot: NativeModelSlot, releaser: () => Promise<void>): Promise<void>;
+  touch(slot: NativeModelSlot): void;
+  releaseSlot(slot: NativeModelSlot): Promise<void>;
+  releaseAll(): Promise<void>;
 }
 
 /**

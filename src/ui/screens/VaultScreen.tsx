@@ -55,7 +55,7 @@ export function VaultScreen() {
   const c = theme.colors;
   const f = theme.fonts;
 
-  // Live hybrid search as user types
+  // Instant Leg 2 lexical search on every keystroke + debounced Leg 3 semantic fusion (180ms)
   useEffect(() => {
     const trimmed = query.trim();
     if (!trimmed) {
@@ -64,11 +64,25 @@ export function VaultScreen() {
       return;
     }
     let cancelled = false;
-    service.search(trimmed).then((hits) => {
-      if (!cancelled) setSearchHits(hits);
-    });
+    service
+      .search(trimmed, { includeSemantic: false })
+      .then((hits) => {
+        if (!cancelled) setSearchHits(hits);
+      })
+      .catch(() => {});
+
+    const semanticTimer = setTimeout(() => {
+      service
+        .search(trimmed, { includeSemantic: true })
+        .then((hits) => {
+          if (!cancelled) setSearchHits(hits);
+        })
+        .catch(() => {});
+    }, 180);
+
     return () => {
       cancelled = true;
+      clearTimeout(semanticTimer);
     };
   }, [query, memories, service]);
 
@@ -102,6 +116,16 @@ export function VaultScreen() {
     }
     return map;
   }, [memories]);
+
+  const hitByMemoryId = useMemo(() => {
+    const map = new Map<string, SearchHit>();
+    if (searchHits) {
+      for (const h of searchHits) {
+        map.set(h.memory.id, h);
+      }
+    }
+    return map;
+  }, [searchHits]);
 
   const displayedMemories = useMemo(() => {
     if (searchHits !== null) {
@@ -381,44 +405,97 @@ export function VaultScreen() {
             </Text>
           </View>
         ) : (
-          displayedMemories.map((m) => (
-            <Pressable
-              key={m.id}
-              onPress={() => openMemoryDetail(m.id)}
-              style={[
-                styles.memCard,
-                CARD_SHADOW,
-                { backgroundColor: c.surface, borderColor: c.border },
-              ]}
-            >
-              <Text
-                numberOfLines={1}
-                style={[styles.memTitle, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}
+          displayedMemories.map((m) => {
+            const hit = hitByMemoryId.get(m.id);
+            const matchBadgeLabel =
+              hit?.matchMode === 'semantic'
+                ? 'Semantic'
+                : hit?.matchMode === 'hybrid'
+                  ? 'Hybrid'
+                  : hit?.matchMode === 'keyword'
+                    ? 'Exact'
+                    : null;
+            return (
+              <Pressable
+                key={m.id}
+                onPress={() => openMemoryDetail(m.id)}
+                style={[
+                  styles.memCard,
+                  CARD_SHADOW,
+                  { backgroundColor: c.surface, borderColor: c.border },
+                ]}
               >
-                {m.title}
-              </Text>
-              <View style={styles.memMetaRow}>
-                <View
-                  style={[
-                    styles.catDot,
-                    { backgroundColor: categoryDotColor(m.category, c) },
-                  ]}
-                />
-                <Text
-                  style={[styles.memMeta, { color: c.textSecondary, fontFamily: f.sansRegular }]}
-                >
-                  {m.processingStatus === 'transcribing'
-                    ? 'Transcribing…'
-                    : m.processingStatus === 'extracting'
-                      ? 'Organizing…'
-                      : m.category.charAt(0).toUpperCase() + m.category.slice(1)}
-                  {m.modality === 'voice' ? ' · Voice' : ''}
-                  {m.processingStatus === 'failed' ? ' · Pending' : ''}
-                  {m.isDemoData ? ' · Sample' : ''}
-                </Text>
-              </View>
-            </Pressable>
-          ))
+                <View style={styles.memTitleRow}>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.memTitle, { flex: 1, color: c.textPrimary, fontFamily: f.sansSemiBold }]}
+                  >
+                    {m.title}
+                  </Text>
+                  {matchBadgeLabel && (
+                    <View
+                      style={[
+                        styles.matchBadge,
+                        {
+                          backgroundColor:
+                            hit?.matchMode === 'semantic'
+                              ? c.accentSoft
+                              : hit?.matchMode === 'hybrid'
+                                ? c.successSoft
+                                : c.surfaceElevated,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.matchBadgeText,
+                          {
+                            color:
+                              hit?.matchMode === 'semantic'
+                                ? c.accent
+                                : hit?.matchMode === 'hybrid'
+                                  ? c.success
+                                  : c.textSecondary,
+                            fontFamily: f.sansSemiBold,
+                          },
+                        ]}
+                      >
+                        {matchBadgeLabel}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+                {hit?.snippet && (
+                  <Text
+                    numberOfLines={2}
+                    style={[styles.memSnippet, { color: c.textSecondary, fontFamily: f.sansRegular }]}
+                  >
+                    {hit.snippet}
+                  </Text>
+                )}
+                <View style={styles.memMetaRow}>
+                  <View
+                    style={[
+                      styles.catDot,
+                      { backgroundColor: categoryDotColor(m.category, c) },
+                    ]}
+                  />
+                  <Text
+                    style={[styles.memMeta, { color: c.textSecondary, fontFamily: f.sansRegular }]}
+                  >
+                    {m.processingStatus === 'transcribing'
+                      ? 'Transcribing…'
+                      : m.processingStatus === 'extracting'
+                        ? 'Organizing…'
+                        : m.category.charAt(0).toUpperCase() + m.category.slice(1)}
+                    {m.modality === 'voice' ? ' · Voice' : ''}
+                    {m.processingStatus === 'failed' ? ' · Pending' : ''}
+                    {m.isDemoData ? ' · Sample' : ''}
+                  </Text>
+                </View>
+              </Pressable>
+            );
+          })
         )}
       </View>
     </ScrollView>
@@ -551,6 +628,24 @@ const styles = StyleSheet.create({
   },
   memTitle: {
     fontSize: 15,
+  },
+  memTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  matchBadge: {
+    paddingVertical: 2,
+    paddingHorizontal: 8,
+    borderRadius: 999,
+  },
+  matchBadgeText: {
+    fontSize: 10,
+    letterSpacing: 0.2,
+  },
+  memSnippet: {
+    fontSize: 13,
+    lineHeight: 18,
   },
   memMetaRow: {
     flexDirection: 'row',

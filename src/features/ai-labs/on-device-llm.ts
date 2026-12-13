@@ -1,5 +1,6 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
+import { nativeModelGovernor } from '../../adapters/native/model-resource-governor';
 import { buildClassificationPrompt, parseValidatedLlmJson } from './cloud-llm-adapter';
 import { validateCustomGgufUrl } from './security-policy';
 import { LlmClassificationSuggestion, OnDeviceLlmModelId } from './types';
@@ -159,6 +160,15 @@ export async function downloadLabsModel(
 let cachedCtx: LlamaContextLike | null = null;
 let cachedId: OnDeviceLlmModelId | null = null;
 
+async function releaseCachedLabsLlm(): Promise<void> {
+  const ctx = cachedCtx;
+  cachedCtx = null;
+  cachedId = null;
+  if (ctx) {
+    await ctx.release().catch(() => {});
+  }
+}
+
 export async function deleteLabsModel(id: OnDeviceLlmModelId): Promise<void> {
   try {
     if (cachedId === id && cachedCtx) {
@@ -199,11 +209,9 @@ export async function classifyWithOnDeviceLlm(
 
   try {
     const file = getModelFile(modelId);
+    await nativeModelGovernor.acquire('llm', releaseCachedLabsLlm);
     if (!cachedCtx || cachedId !== modelId) {
-      if (cachedCtx) {
-        await cachedCtx.release().catch(() => {});
-        cachedCtx = null;
-      }
+      await releaseCachedLabsLlm();
       cachedCtx = await llama.initLlama({
         model: file.uri,
         n_ctx: 1024,
@@ -213,6 +221,7 @@ export async function classifyWithOnDeviceLlm(
       cachedId = modelId;
     }
 
+    nativeModelGovernor.touch('llm');
     const res = await cachedCtx.completion({
       messages: [
         {
@@ -225,6 +234,7 @@ export async function classifyWithOnDeviceLlm(
       temperature: 0.1,
       response_format: { type: 'json_object' },
     });
+    nativeModelGovernor.touch('llm');
 
     return parseValidatedLlmJson(res.content || res.text || '');
   } catch {

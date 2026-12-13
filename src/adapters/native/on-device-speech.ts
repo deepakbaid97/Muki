@@ -307,12 +307,33 @@ export async function transcribeAudioFileOnDevice(
     let settled = false;
     const subs: { remove: () => void }[] = [];
 
+    let idleSettleTimer: ReturnType<typeof setTimeout> | null = null;
+
     const finish = (result: { transcript: string; confidence: number } | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (idleSettleTimer) {
+        clearTimeout(idleSettleTimer);
+        idleSettleTimer = null;
+      }
       while (subs.length > 0) subs.pop()?.remove();
       resolve(result);
+    };
+
+    const armPostFinalSettle = () => {
+      if (idleSettleTimer) clearTimeout(idleSettleTimer);
+      // Once Android emits a final segment and goes quiet for 2.2s, stop cleanly
+      // instead of waiting for the 20s hard upper timeout.
+      idleSettleTimer = setTimeout(() => {
+        try {
+          mod.stop();
+        } catch {
+          // ignore
+        }
+        const joined = chunks.join(' ').trim();
+        finish(joined ? { transcript: joined, confidence: bestConfidence } : null);
+      }, 2200);
     };
 
     const timer = setTimeout(() => {
@@ -323,7 +344,7 @@ export async function transcribeAudioFileOnDevice(
       }
       const joined = chunks.join(' ').trim();
       finish(joined ? { transcript: joined, confidence: bestConfidence } : null);
-    }, 25_000);
+    }, 20_000);
 
     subs.push(
       mod.addListener('result', (ev: ExpoSpeechRecognitionResultEvent) => {
@@ -332,6 +353,7 @@ export async function transcribeAudioFileOnDevice(
           chunks.push(text);
           const conf = ev.results?.[0]?.confidence;
           if (typeof conf === 'number' && conf > 0) bestConfidence = conf;
+          armPostFinalSettle();
         }
       })
     );
@@ -361,7 +383,7 @@ export async function transcribeAudioFileOnDevice(
           uri,
           sampleRate: 16000,
           audioChannels: 1,
-          chunkDelayMillis: 15,
+          chunkDelayMillis: 3,
         },
       });
     } catch {

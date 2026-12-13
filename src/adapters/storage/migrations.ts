@@ -87,6 +87,27 @@ export const MIGRATIONS: readonly SchemaMigration[] = [
       );`,
     ],
   },
+  {
+    version: 2,
+    name: 'add_memory_embeddings',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS memory_embeddings (
+        chunk_id TEXT PRIMARY KEY,
+        memory_id TEXT NOT NULL,
+        chunk_index INTEGER NOT NULL,
+        chunk_text TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        model_id TEXT NOT NULL,
+        dimensions INTEGER NOT NULL,
+        vector_int8 BLOB NOT NULL,
+        vector_scale REAL NOT NULL,
+        is_demo INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );`,
+      `CREATE INDEX IF NOT EXISTS idx_mem_emb_model_demo ON memory_embeddings(model_id, is_demo);`,
+      `CREATE INDEX IF NOT EXISTS idx_mem_emb_memory ON memory_embeddings(memory_id);`,
+    ],
+  },
 ];
 
 export async function runMigrations(

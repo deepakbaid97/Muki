@@ -15,6 +15,14 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { requestRecordingPermissionsAsync } from 'expo-audio';
 import {
+  EMBEDDING_MODELS,
+  deleteEmbeddingModel,
+  downloadEmbeddingModel,
+  eraseAllEmbeddingModels,
+  isEmbeddingModelDownloaded,
+  isEmbeddingNativeAvailable,
+} from '../../adapters/native/on-device-embeddings';
+import {
   requestFloatingOverlayPermission,
   startFloatingOverlay,
   stopFloatingOverlay,
@@ -32,6 +40,8 @@ import {
   isWhisperNativeAvailable,
 } from '../../adapters/native/whisper-on-device';
 import { PrivacySettings, WhisperModelId } from '../../core/domain/types';
+import { ActiveSemanticModelId } from '../../core/ports/interfaces';
+import { SemanticIndexStatus } from '../../core/usecases/memory-index-coordinator';
 import { AiLabsSettingsSection, eraseAllAiLabsTraces } from '../../features/ai-labs';
 import { useMuki } from '../context/MukiContext';
 
@@ -55,9 +65,18 @@ export function PrivacySettingsModal() {
   const [placeAddress, setPlaceAddress] = useState('');
   const [downloadingModel, setDownloadingModel] = useState<WhisperModelId | null>(null);
   const [whisperStatusMsg, setWhisperStatusMsg] = useState<string | null>(null);
+  const [downloadingEmbModel, setDownloadingEmbModel] = useState<ActiveSemanticModelId | null>(null);
+  const [embStatusMsg, setEmbStatusMsg] = useState<string | null>(null);
+  const [indexStatus, setIndexStatus] = useState<SemanticIndexStatus | null>(null);
+  const [indexingNow, setIndexingNow] = useState(false);
   const [, setModelRefreshTick] = useState(0);
   const [overlayBusy, setOverlayBusy] = useState(false);
   const pendingOverlayAutoStartRef = useRef(false);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    service.getSemanticIndexStatus().then(setIndexStatus).catch(() => {});
+  }, [settingsOpen, privacySettings.semanticSearchModelId, service]);
 
   useEffect(() => {
     if (!settingsOpen || Platform.OS !== 'android') return;
@@ -198,6 +217,7 @@ export function PrivacySettingsModal() {
       return;
     }
     await eraseAllAiLabsTraces();
+    await eraseAllEmbeddingModels();
     await service.wipeAllData();
     setConfirmWipe(false);
     setExportedPreview(null);
@@ -555,6 +575,217 @@ export function PrivacySettingsModal() {
                     </Pressable>
                   )}
                 </View>
+              )}
+            </View>
+
+            {/* 3-Legged Smart Offline Search (On-Device Int8 Semantic Embeddings) */}
+            <View style={[styles.card, { backgroundColor: c.bg, borderColor: c.border }]}>
+              <View style={styles.rowBetween}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.cardTitle, { color: c.textPrimary }]}>
+                    Smart Offline Search (Semantic Recall)
+                  </Text>
+                  <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
+                    Finds paraphrased notes offline (e.g. “gift for mom” ↔ “bought a saree”) using Int8 vectors in SQLite. Zero cloud, auto-unloads RAM when idle.
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.rowGap}>
+                <Pressable
+                  onPress={async () => {
+                    await update({ semanticSearchModelId: 'off' });
+                    setIndexStatus(await service.getSemanticIndexStatus());
+                    setEmbStatusMsg('Using instant keyword + structured search.');
+                  }}
+                  style={[
+                    styles.pillBtn,
+                    {
+                      backgroundColor:
+                        (privacySettings.semanticSearchModelId ?? 'off') === 'off'
+                          ? c.accent
+                          : c.surface,
+                      borderColor:
+                        (privacySettings.semanticSearchModelId ?? 'off') === 'off'
+                          ? c.accent
+                          : c.border,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.pillText,
+                      {
+                        color:
+                          (privacySettings.semanticSearchModelId ?? 'off') === 'off'
+                            ? c.accentText
+                            : c.textSecondary,
+                        textTransform: 'none',
+                      },
+                    ]}
+                  >
+                    Off (Keyword Only)
+                  </Text>
+                </Pressable>
+              </View>
+
+              {EMBEDDING_MODELS.map((model) => {
+                const downloaded = isEmbeddingModelDownloaded(model.id);
+                const active = (privacySettings.semanticSearchModelId ?? 'off') === model.id;
+                const busy = downloadingEmbModel === model.id;
+                return (
+                  <View
+                    key={model.id}
+                    style={[
+                      styles.modelRow,
+                      {
+                        backgroundColor: c.surface,
+                        borderColor: active ? c.accent : c.border,
+                      },
+                    ]}
+                  >
+                    <Pressable
+                      style={{ flex: 1 }}
+                      onPress={async () => {
+                        if (!downloaded) return;
+                        await update({ semanticSearchModelId: model.id });
+                        setIndexingNow(true);
+                        await service.backfillSemanticIndex().catch(() => {});
+                        setIndexingNow(false);
+                        setIndexStatus(await service.getSemanticIndexStatus());
+                      }}
+                    >
+                      <Text style={[styles.cardTitle, { color: c.textPrimary }]}>
+                        {model.label} · {model.sizeLabel}
+                      </Text>
+                      <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
+                        {model.description}
+                      </Text>
+                    </Pressable>
+
+                    {downloaded ? (
+                      <View style={styles.rowGap}>
+                        <Pressable
+                          onPress={async () => {
+                            await update({ semanticSearchModelId: model.id });
+                            setIndexingNow(true);
+                            await service.backfillSemanticIndex().catch(() => {});
+                            setIndexingNow(false);
+                            setIndexStatus(await service.getSemanticIndexStatus());
+                          }}
+                          style={[
+                            styles.miniPill,
+                            { backgroundColor: active ? c.successSoft : c.surfaceElevated },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.miniPillText,
+                              { color: active ? c.success : c.textSecondary },
+                            ]}
+                          >
+                            {active ? 'Active ✓' : 'Use'}
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={async () => {
+                            if (active) {
+                              await update({ semanticSearchModelId: 'off' });
+                            }
+                            await deleteEmbeddingModel(model.id);
+                            setModelRefreshTick((t) => t + 1);
+                            setIndexStatus(await service.getSemanticIndexStatus());
+                            setEmbStatusMsg(`${model.label} removed.`);
+                          }}
+                          hitSlop={6}
+                        >
+                          <Ionicons name="trash-outline" size={16} color={c.danger} />
+                        </Pressable>
+                      </View>
+                    ) : (
+                      <Pressable
+                        disabled={downloadingEmbModel !== null || !isEmbeddingNativeAvailable()}
+                        onPress={async () => {
+                          setDownloadingEmbModel(model.id);
+                          setEmbStatusMsg(`Downloading ${model.label} (${model.sizeLabel})…`);
+                          const res = await downloadEmbeddingModel(model.id);
+                          setDownloadingEmbModel(null);
+                          setModelRefreshTick((t) => t + 1);
+                          setEmbStatusMsg(res.message);
+                          if (res.ok) {
+                            await update({ semanticSearchModelId: model.id });
+                            setIndexingNow(true);
+                            const count = await service.backfillSemanticIndex().catch(() => 0);
+                            setIndexingNow(false);
+                            setIndexStatus(await service.getSemanticIndexStatus());
+                            setEmbStatusMsg(
+                              count > 0
+                                ? `${model.label} ready · indexed ${count} memories.`
+                                : `${model.label} ready offline.`
+                            );
+                          }
+                        }}
+                        style={[
+                          styles.miniPill,
+                          {
+                            backgroundColor: isEmbeddingNativeAvailable()
+                              ? c.accentSoft
+                              : c.surfaceElevated,
+                          },
+                        ]}
+                      >
+                        {busy ? (
+                          <ActivityIndicator size="small" color={c.accent} />
+                        ) : (
+                          <Text
+                            style={[
+                              styles.miniPillText,
+                              {
+                                color: isEmbeddingNativeAvailable()
+                                  ? c.accent
+                                  : c.textMuted,
+                              },
+                            ]}
+                          >
+                            {isEmbeddingNativeAvailable() ? 'Download' : 'Native Only'}
+                          </Text>
+                        )}
+                      </Pressable>
+                    )}
+                  </View>
+                );
+              })}
+
+              {indexStatus?.ready && (
+                <View style={styles.rowBetween}>
+                  <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
+                    {indexingNow
+                      ? 'Indexing memories in background…'
+                      : `Indexed ${indexStatus.indexedMemories} / ${indexStatus.totalEligibleMemories} memories`}
+                  </Text>
+                  {!indexingNow &&
+                    indexStatus.indexedMemories < indexStatus.totalEligibleMemories && (
+                      <Pressable
+                        onPress={async () => {
+                          setIndexingNow(true);
+                          await service.backfillSemanticIndex().catch(() => {});
+                          setIndexingNow(false);
+                          setIndexStatus(await service.getSemanticIndexStatus());
+                        }}
+                        style={[styles.miniPill, { backgroundColor: c.accentSoft }]}
+                      >
+                        <Text style={[styles.miniPillText, { color: c.accent }]}>
+                          Index now
+                        </Text>
+                      </Pressable>
+                    )}
+                </View>
+              )}
+
+              {embStatusMsg && (
+                <Text style={[styles.bodySmall, { color: c.accent, fontWeight: '600' }]}>
+                  {embStatusMsg}
+                </Text>
               )}
             </View>
 

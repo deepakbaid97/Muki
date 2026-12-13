@@ -5,6 +5,7 @@ import {
   Memory,
   MemoryRelation,
   ReminderItem,
+  SearchHit,
   TaskItem,
 } from '../domain/types';
 import { HybridSearchEngine } from './hybrid-search';
@@ -19,6 +20,8 @@ export interface AssistantQueryContext {
   readonly reminders?: readonly ReminderItem[];
   readonly relations: readonly MemoryRelation[];
   readonly now: Date;
+  /** Optional pre-ranked 3-legged hits (BM25 + Int8 dense embeddings via RRF). */
+  readonly precomputedHits?: readonly SearchHit[];
 }
 
 const WEEKDAYS: Record<string, number> = {
@@ -681,7 +684,15 @@ export class GroundedAssistantEngine {
       ? ctx.memories.filter((m) => isMemoryInWindow(m, timeWindow))
       : ctx.memories;
     const effectivePool = searchPool.length > 0 ? searchPool : ctx.memories;
-    const hits = this.searchEngine.search(q, effectivePool, 5);
+    const poolIds = new Set(effectivePool.map((m) => m.id));
+    const precomputedFiltered =
+      ctx.precomputedHits && ctx.precomputedHits.length > 0
+        ? ctx.precomputedHits.filter((h) => poolIds.has(h.memory.id)).slice(0, 5)
+        : null;
+    const hits =
+      precomputedFiltered && precomputedFiltered.length > 0
+        ? precomputedFiltered
+        : this.searchEngine.search(q, effectivePool, 5);
 
     if (hits.length === 0 || hits[0]!.score < 0.2) {
       return this.makeReply(id, ctx.now, {

@@ -341,6 +341,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
 
     refreshOverlayState().catch(() => {});
     drainOverlayQueue().catch(() => {});
+    service.backfillSemanticIndex().catch(() => {});
 
     const unsubOverlay = subscribeFloatingOverlayEvents({
       onRecordingReady: (capture) => {

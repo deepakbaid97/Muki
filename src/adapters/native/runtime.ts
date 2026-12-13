@@ -12,7 +12,8 @@ import {
 } from '../../features/ai-labs';
 import { OfflineTranscriptionProvider } from '../ai/provider-registry';
 import { createPlatformAudioVault } from './audio-vault';
-import { createPlatformRepository } from './create-repository';
+import { createPlatformRepository, createPlatformVectorIndex } from './create-repository';
+import { LlamaRnEmbeddingProvider } from './on-device-embeddings';
 import { transcribeAudioFileOnDevice } from './on-device-speech';
 import { transcribeAudioWithOnDeviceWhisper } from './whisper-on-device';
 import {
@@ -80,6 +81,13 @@ export function createMukiRuntime(): MukiService {
   const clock = new SystemClock();
   const ids = new RandomIdGenerator();
   const repo = createPlatformRepository();
+  const vectorIndex = createPlatformVectorIndex(repo);
+  const embeddingProvider = new LlamaRnEmbeddingProvider({
+    getActiveModelId: async () => {
+      const settings = await repo.getPrivacySettings();
+      return settings.semanticSearchModelId ?? 'off';
+    },
+  });
   const audioVault = createPlatformAudioVault(ids, clock);
   const notifications =
     Platform.OS === 'web'
@@ -117,5 +125,7 @@ export function createMukiRuntime(): MukiService {
     extractionProvider,
     clock,
     ids,
+    embeddingProvider,
+    vectorIndex,
   });
 }

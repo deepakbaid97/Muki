@@ -1,6 +1,7 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 import { WhisperModelId } from '../../core/domain/types';
+import { nativeModelGovernor } from './model-resource-governor';
 
 export interface WhisperModelSpec {
   readonly id: WhisperModelId;
@@ -66,7 +67,15 @@ function getModelFile(id: WhisperModelId): File {
 interface WhisperContextLike {
   transcribe(
     filePath: string,
-    options?: { language?: string; maxThreads?: number; temperature?: number }
+    options?: {
+      language?: string;
+      maxThreads?: number;
+      temperature?: number;
+      temperatureInc?: number;
+      beamSize?: number;
+      bestOf?: number;
+      tokenTimestamps?: boolean;
+    }
   ): { promise: Promise<{ result?: string }> };
   release(): Promise<void>;
 }
@@ -147,6 +156,15 @@ export async function deleteWhisperModel(id: WhisperModelId): Promise<void> {
 let cachedContext: WhisperContextLike | null = null;
 let cachedModelId: WhisperModelId | null = null;
 
+async function releaseCachedWhisperContext(): Promise<void> {
+  const ctx = cachedContext;
+  cachedContext = null;
+  cachedModelId = null;
+  if (ctx) {
+    await ctx.release().catch(() => {});
+  }
+}
+
 function cleanWhisperTranscript(raw: string): string {
   return raw
     .replace(/\[(?:BLANK_AUDIO|MUSIC|NOISE|SILENCE|INAUDIBLE)\]/gi, '')
@@ -170,24 +188,29 @@ export async function transcribeAudioWithOnDeviceWhisper(
     const spec = getWhisperModelSpec(modelId);
     const modelFile = getModelFile(modelId);
 
+    await nativeModelGovernor.acquire('whisper', releaseCachedWhisperContext);
+
     if (!cachedContext || cachedModelId !== modelId) {
-      if (cachedContext) {
-        await cachedContext.release().catch(() => {});
-        cachedContext = null;
-      }
+      await releaseCachedWhisperContext();
       cachedContext = await whisper.initWhisper({
         filePath: modelFile.uri,
       });
       cachedModelId = modelId;
     }
 
+    nativeModelGovernor.touch('whisper');
     const { promise } = cachedContext.transcribe(wavUri, {
       language: spec.language,
       maxThreads: 4,
       temperature: 0.0,
+      temperatureInc: 0.0,
+      beamSize: 1,
+      bestOf: 1,
+      tokenTimestamps: false,
     });
 
     const result = await promise;
+    nativeModelGovernor.touch('whisper');
     const cleaned = cleanWhisperTranscript(result.result ?? '');
     if (!cleaned) return null;
 
