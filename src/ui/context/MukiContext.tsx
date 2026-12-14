@@ -5,6 +5,7 @@ import * as Haptics from 'expo-haptics';
 import {
   acknowledgePendingOverlayCapture,
   drainPendingOverlayCaptures,
+  evaluateOverlayRecording,
   FloatingOverlayState,
   getFloatingOverlayState,
   PendingOverlayCapture,
@@ -301,6 +302,11 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
 
   const ingestOverlayCapture = useCallback(
     async (capture: PendingOverlayCapture) => {
+      // Defense-in-depth accidental tap guard: ignore ultra-short clips (< 1.3s)
+      const verdict = evaluateOverlayRecording({ durationMs: capture.durationMs || 0 });
+      if (!verdict.keep) {
+        return;
+      }
       await captureVoiceInBackground({
         uri: capture.uri,
         mimeType: capture.mimeType || 'audio/wav',

@@ -73,6 +73,7 @@ export function PrivacySettingsModal() {
   const [embStatusMsg, setEmbStatusMsg] = useState<string | null>(null);
   const [indexStatus, setIndexStatus] = useState<SemanticIndexStatus | null>(null);
   const [indexingNow, setIndexingNow] = useState(false);
+  const [indexingCount, setIndexingCount] = useState(0);
   const [, setModelRefreshTick] = useState(0);
   const [overlayBusy, setOverlayBusy] = useState(false);
   const pendingOverlayAutoStartRef = useRef(false);
@@ -659,9 +660,21 @@ export function PrivacySettingsModal() {
                         if (!downloaded) return;
                         await update({ semanticSearchModelId: model.id });
                         setIndexingNow(true);
-                        await service.backfillSemanticIndex().catch(() => {});
+                        setIndexingCount(0);
+                        setEmbStatusMsg(null);
+                        const count = await service
+                          .backfillSemanticIndex({
+                            onProgress: (delta) => setIndexingCount(delta),
+                          })
+                          .catch(() => 0);
                         setIndexingNow(false);
-                        setIndexStatus(await service.getSemanticIndexStatus());
+                        const fresh = await service.getSemanticIndexStatus();
+                        setIndexStatus(fresh);
+                        if (count > 0) {
+                          setEmbStatusMsg(`Indexed ${count} ${count === 1 ? 'memory' : 'memories'} offline.`);
+                        } else if (fresh.lastError) {
+                          setEmbStatusMsg(`Indexing error: ${fresh.lastError}`);
+                        }
                       }}
                     >
                       <Text style={[styles.cardTitle, { color: c.textPrimary }]}>
@@ -678,9 +691,21 @@ export function PrivacySettingsModal() {
                           onPress={async () => {
                             await update({ semanticSearchModelId: model.id });
                             setIndexingNow(true);
-                            await service.backfillSemanticIndex().catch(() => {});
+                            setIndexingCount(0);
+                            setEmbStatusMsg(null);
+                            const count = await service
+                              .backfillSemanticIndex({
+                                onProgress: (delta) => setIndexingCount(delta),
+                              })
+                              .catch(() => 0);
                             setIndexingNow(false);
-                            setIndexStatus(await service.getSemanticIndexStatus());
+                            const fresh = await service.getSemanticIndexStatus();
+                            setIndexStatus(fresh);
+                            if (count > 0) {
+                              setEmbStatusMsg(`Indexed ${count} ${count === 1 ? 'memory' : 'memories'} offline.`);
+                            } else if (fresh.lastError) {
+                              setEmbStatusMsg(`Indexing error: ${fresh.lastError}`);
+                            }
                           }}
                           style={[
                             styles.miniPill,
@@ -733,13 +758,21 @@ export function PrivacySettingsModal() {
                           if (res.ok) {
                             await update({ semanticSearchModelId: model.id });
                             setIndexingNow(true);
-                            const count = await service.backfillSemanticIndex().catch(() => 0);
+                            setIndexingCount(0);
+                            const count = await service
+                              .backfillSemanticIndex({
+                                onProgress: (delta) => setIndexingCount(delta),
+                              })
+                              .catch(() => 0);
                             setIndexingNow(false);
-                            setIndexStatus(await service.getSemanticIndexStatus());
+                            const fresh = await service.getSemanticIndexStatus();
+                            setIndexStatus(fresh);
                             setEmbStatusMsg(
                               count > 0
                                 ? `${model.label} ready · indexed ${count} memories.`
-                                : `${model.label} ready offline.`
+                                : fresh.lastError
+                                  ? `${model.label} downloaded, but indexing failed: ${fresh.lastError}`
+                                  : `${model.label} ready offline.`
                             );
                           }
                         }}
@@ -784,7 +817,9 @@ export function PrivacySettingsModal() {
                 <View style={styles.rowBetween}>
                   <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
                     {indexingNow
-                      ? 'Indexing memories in background…'
+                      ? indexingCount > 0
+                        ? `Indexing memories… (${indexingCount} done)`
+                        : 'Loading model & indexing memories…'
                       : `Indexed ${indexStatus.indexedMemories} / ${indexStatus.totalEligibleMemories} memories`}
                   </Text>
                   {!indexingNow &&
@@ -792,9 +827,23 @@ export function PrivacySettingsModal() {
                       <Pressable
                         onPress={async () => {
                           setIndexingNow(true);
-                          await service.backfillSemanticIndex().catch(() => {});
+                          setIndexingCount(0);
+                          setEmbStatusMsg(null);
+                          const count = await service
+                            .backfillSemanticIndex({
+                              onProgress: (delta) => setIndexingCount(delta),
+                            })
+                            .catch(() => 0);
                           setIndexingNow(false);
-                          setIndexStatus(await service.getSemanticIndexStatus());
+                          const fresh = await service.getSemanticIndexStatus();
+                          setIndexStatus(fresh);
+                          if (count > 0) {
+                            setEmbStatusMsg(`Indexed ${count} ${count === 1 ? 'memory' : 'memories'} offline.`);
+                          } else if (fresh.lastError) {
+                            setEmbStatusMsg(`Indexing error: ${fresh.lastError}`);
+                          } else {
+                            setEmbStatusMsg('No new memories needed indexing.');
+                          }
                         }}
                         style={[styles.miniPill, { backgroundColor: c.accentSoft }]}
                       >

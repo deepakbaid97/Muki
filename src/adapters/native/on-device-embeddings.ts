@@ -23,6 +23,9 @@ export interface EmbeddingLlamaModuleLike {
     pooling_type?: 'none' | 'mean' | 'cls' | 'last' | 'rank';
     embd_normalize?: number;
     n_ctx?: number;
+    n_batch?: number;
+    n_ubatch?: number;
+    n_parallel?: number;
     n_threads?: number;
     n_gpu_layers?: number;
   }): Promise<EmbeddingLlamaContextLike>;
@@ -171,6 +174,7 @@ export class LlamaRnEmbeddingProvider implements EmbeddingProvider {
   private ctx: EmbeddingLlamaContextLike | null = null;
   private loadedModelId: ActiveSemanticModelId | null = null;
   private activeModelId: ActiveSemanticModelId;
+  private lastError: string | null = null;
 
   constructor(
     private readonly options: {
@@ -193,6 +197,10 @@ export class LlamaRnEmbeddingProvider implements EmbeddingProvider {
 
   get minCosineThreshold(): number {
     return getEmbeddingModelSpec(this.activeModelId).minCosineThreshold;
+  }
+
+  getLastError(): string | null {
+    return this.lastError;
   }
 
   private getRuntime(): EmbeddingLlamaModuleLike | null {
@@ -245,15 +253,51 @@ export class LlamaRnEmbeddingProvider implements EmbeddingProvider {
     }
   }
 
+  private async initEmbeddingContext(
+    runtime: EmbeddingLlamaModuleLike,
+    modelUri: string,
+    poolingType: 'cls' | 'mean'
+  ): Promise<EmbeddingLlamaContextLike> {
+    // Pass n_parallel=1 and n_batch=n_ubatch=n_ctx=512 explicitly.
+    // Without these, llama.rn defaults to n_parallel=8 and n_batch/n_ubatch=2048,
+    // which causes non-causal BERT embedding models (context_length=512) to fail init.
+    const baseOptions = {
+      model: modelUri,
+      embedding: true,
+      embd_normalize: 2,
+      n_ctx: 512,
+      n_batch: 512,
+      n_ubatch: 512,
+      n_parallel: 1,
+      n_threads: 4,
+      n_gpu_layers: 0,
+    };
+    try {
+      return await runtime.initLlama({
+        ...baseOptions,
+        pooling_type: poolingType,
+      });
+    } catch {
+      // Fallback: let the GGUF file's embedded bert.pooling_type take effect
+      return runtime.initLlama(baseOptions);
+    }
+  }
+
   private async computeVector(
     modelId: ActiveSemanticModelId,
     formattedText: string
   ): Promise<Float32Array | null> {
     const runtime = this.getRuntime();
-    if (!runtime) return null;
+    if (!runtime) {
+      this.lastError = 'On-device embedding runtime (llama.rn) is unavailable.';
+      return null;
+    }
 
     const modelUri = this.resolveModelUri(modelId);
-    if (!modelUri) return null;
+    if (!modelUri) {
+      this.lastError = 'Selected semantic model is not downloaded yet.';
+      return null;
+    }
 
     this.activeModelId = modelId;
     const spec = getEmbeddingModelSpec(modelId);
@@ -264,15 +308,7 @@ export class LlamaRnEmbeddingProvider implements EmbeddingProvider {
 
       if (!this.ctx || this.loadedModelId !== modelId) {
         await this.release();
-        this.ctx = await runtime.initLlama({
-          model: modelUri,
-          embedding: true,
-          pooling_type: spec.poolingType,
-          embd_normalize: 2,
-          n_ctx: 512,
-          n_threads: 4,
-          n_gpu_layers: 0,
-        });
+        this.ctx = await this.initEmbeddingContext(runtime, modelUri, spec.poolingType);
         this.loadedModelId = modelId;
       }
 
@@ -281,10 +317,14 @@ export class LlamaRnEmbeddingProvider implements EmbeddingProvider {
       governor.touch('embedding');
 
       if (!res?.embedding || res.embedding.length === 0) {
+        this.lastError = 'Embedding model returned an empty vector.';
         return null;
       }
+      this.lastError = null;
       return normalizeL2(res.embedding);
-    } catch {
+    } catch (err) {
+      this.lastError = err instanceof Error ? err.message : 'Failed to compute on-device embedding.';
+      await this.release();
       return null;
     }
   }

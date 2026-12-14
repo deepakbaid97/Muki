@@ -100,6 +100,7 @@ export interface EmbeddingProvider {
   embedPassage(text: string): Promise<Float32Array | null>;
   embedQuery(text: string): Promise<Float32Array | null>;
   release(): Promise<void>;
+  getLastError?(): string | null;
 }
 
 /**

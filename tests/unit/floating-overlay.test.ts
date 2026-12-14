@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   clearPendingOverlayCaptures,
   drainPendingOverlayCaptures,
+  evaluateOverlayRecording,
   getFloatingOverlayState,
   NativeFloatingOverlayModuleLike,
   PendingOverlayCapture,
@@ -152,5 +153,36 @@ describe('Floating Voice Badge Overlay Adapter', () => {
     expect(stopSpy).toHaveBeenCalledTimes(1);
     expect(acked).toEqual(['ovl_1001', 'ovl_1002']);
     expect(queue).toHaveLength(0);
+  });
+
+  it('discards accidental short taps and tap-thump-only silent clips while keeping real speech', () => {
+    // Instant accidental tap-start -> immediate stop (0.7s)
+    expect(evaluateOverlayRecording({ durationMs: 700 })).toEqual({
+      keep: false,
+      reason: 'too-short',
+    });
+
+    // 2.2s accidental tap with loud finger-tap spikes at start (frames 0..1) and stop (last frame),
+    // but dead silence in the interior
+    expect(
+      evaluateOverlayRecording({
+        durationMs: 2200,
+        rmsFrames: [0.09, 0.06, 0.003, 0.004, 0.005, 0.003, 0.004, 0.003, 0.08],
+      })
+    ).toEqual({
+      keep: false,
+      reason: 'no-speech',
+    });
+
+    // Short but real 1.6s spoken thought ("Buy milk")
+    expect(
+      evaluateOverlayRecording({
+        durationMs: 1600,
+        rmsFrames: [0.04, 0.02, 0.005, 0.032, 0.055, 0.041, 0.018, 0.006, 0.03],
+      })
+    ).toEqual({
+      keep: true,
+      reason: 'ok',
+    });
   });
 });

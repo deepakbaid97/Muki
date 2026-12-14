@@ -58,6 +58,8 @@ interface LlamaRnModuleLike {
   initLlama(options: {
     model: string;
     n_ctx?: number;
+    n_batch?: number;
+    n_parallel?: number;
     n_threads?: number;
     n_gpu_layers?: number;
   }): Promise<LlamaContextLike>;
@@ -227,6 +229,8 @@ export async function classifyWithOnDeviceLlm(
       cachedCtx = await llama.initLlama({
         model: file.uri,
         n_ctx: 1024,
+        n_batch: 512,
+        n_parallel: 1,
         n_threads: 4,
         n_gpu_layers: 0,
       });

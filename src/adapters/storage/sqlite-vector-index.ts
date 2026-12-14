@@ -40,35 +40,36 @@ export class SqliteVectorIndexRepository implements VectorIndexRepository {
       pairs.set(`${c.memoryId}|${c.modelId}`, { memoryId: c.memoryId, modelId: c.modelId });
     }
 
-    await db.withTransactionAsync(async () => {
-      for (const { memoryId, modelId } of pairs.values()) {
-        await db.runAsync(
-          'DELETE FROM memory_embeddings WHERE memory_id = ? AND model_id = ?;',
-          [memoryId, modelId]
-        );
-      }
+    // Run sequential parameterized statements without nested withTransactionAsync
+    // so concurrent SQLite queries on the shared expo-sqlite connection never hit
+    // "cannot start a transaction within a transaction".
+    for (const { memoryId, modelId } of pairs.values()) {
+      await db.runAsync(
+        'DELETE FROM memory_embeddings WHERE memory_id = ? AND model_id = ?;',
+        [memoryId, modelId]
+      );
+    }
 
-      for (const chunk of chunks) {
-        await db.runAsync(
-          `INSERT OR REPLACE INTO memory_embeddings
-           (chunk_id, memory_id, chunk_index, chunk_text, content_hash, model_id, dimensions, vector_int8, vector_scale, is_demo, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-          [
-            chunk.chunkId,
-            chunk.memoryId,
-            chunk.chunkIndex,
-            chunk.chunkText,
-            chunk.contentHash,
-            chunk.modelId,
-            chunk.dimensions,
-            chunk.vectorInt8,
-            chunk.vectorScale,
-            chunk.isDemo ? 1 : 0,
-            chunk.createdAt,
-          ]
-        );
-      }
-    });
+    for (const chunk of chunks) {
+      await db.runAsync(
+        `INSERT OR REPLACE INTO memory_embeddings
+         (chunk_id, memory_id, chunk_index, chunk_text, content_hash, model_id, dimensions, vector_int8, vector_scale, is_demo, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+        [
+          chunk.chunkId,
+          chunk.memoryId,
+          chunk.chunkIndex,
+          chunk.chunkText,
+          chunk.contentHash,
+          chunk.modelId,
+          chunk.dimensions,
+          chunk.vectorInt8,
+          chunk.vectorScale,
+          chunk.isDemo ? 1 : 0,
+          chunk.createdAt,
+        ]
+      );
+    }
 
     this.invalidateCache();
   }

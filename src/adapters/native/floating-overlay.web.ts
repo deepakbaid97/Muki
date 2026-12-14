@@ -52,6 +52,16 @@ export async function acknowledgePendingOverlayCapture(): Promise<boolean> {
 
 export async function clearPendingOverlayCaptures(): Promise<void> {}
 
+export const OVERLAY_MIN_VALID_DURATION_MS = 1300;
+
+export function evaluateOverlayRecording(input: {
+  readonly durationMs: number;
+}): { readonly keep: boolean; readonly reason: 'ok' | 'too-short' | 'no-speech' } {
+  return input.durationMs >= OVERLAY_MIN_VALID_DURATION_MS
+    ? { keep: true, reason: 'ok' }
+    : { keep: false, reason: 'too-short' };
+}
+
 export async function drainPendingOverlayCaptures(): Promise<number> {
   return 0;
 }

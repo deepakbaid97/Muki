@@ -39,6 +39,11 @@ data class WavRecordingResult(
     val createdAtMs: Long,
 )
 
+data class WavStopOutcome(
+    val result: WavRecordingResult?,
+    val discardReason: String?,
+)
+
 class MukiWavRecorder(private val context: Context) {
 
     companion object {
@@ -46,6 +51,13 @@ class MukiWavRecorder(private val context: Context) {
         private const val CHANNELS = 1
         private const val BITS_PER_SAMPLE = 16
         private const val MAX_WAVEFORM_SAMPLES = 64
+        // Accidental-tap & silence guard thresholds
+        private const val MIN_VALID_DURATION_MS = 1300L
+        private const val MIN_SPEECH_RMS = 0.014
+        private const val PEAK_SPEECH_RMS_BYPASS = 0.022
+        private const val MIN_INTERIOR_SPEECH_FRAMES = 2
+        private const val LEADING_TAP_FRAMES_TO_SKIP = 2
+        private const val TRAILING_TAP_FRAMES_TO_SKIP = 1
     }
 
     @Volatile
@@ -59,6 +71,7 @@ class MukiWavRecorder(private val context: Context) {
     private var totalPcmBytes: Long = 0L
     private val waveformLock = Any()
     private val rawLevels = ArrayList<Double>(256)
+    private val rawRmsFrames = ArrayList<Double>(256)
 
     val isRecording: Boolean
         get() = isRecordingFlag
@@ -120,6 +133,7 @@ class MukiWavRecorder(private val context: Context) {
 
         synchronized(waveformLock) {
             rawLevels.clear()
+            rawRmsFrames.clear()
         }
         captureId = id
         outputFile = file
@@ -166,6 +180,7 @@ class MukiWavRecorder(private val context: Context) {
                                 val norm = (0.14 + min(1.0, rms * 4.5) * 0.82).toFloat()
                                 synchronized(waveformLock) {
                                     rawLevels.add(norm.toDouble())
+                                    rawRmsFrames.add(rms)
                                 }
                                 onLevel?.invoke(norm)
                             }
@@ -186,8 +201,11 @@ class MukiWavRecorder(private val context: Context) {
         return true
     }
 
-    fun stop(discard: Boolean = false): WavRecordingResult? {
-        if (!isRecordingFlag && audioRecord == null) return null
+    fun stop(discard: Boolean = false): WavRecordingResult? =
+        stopWithOutcome(discard).result
+
+    fun stopWithOutcome(discard: Boolean = false): WavStopOutcome {
+        if (!isRecordingFlag && audioRecord == null) return WavStopOutcome(null, null)
         isRecordingFlag = false
 
         val recorder = audioRecord
@@ -213,31 +231,64 @@ class MukiWavRecorder(private val context: Context) {
 
         val file = outputFile
         outputFile = null
-        if (file == null || !file.exists()) return null
+        if (file == null || !file.exists()) return WavStopOutcome(null, null)
 
         val pcmBytes = totalPcmBytes
-        if (discard || pcmBytes < 1600L) {
+        val bytesPerSec = (SAMPLE_RATE * CHANNELS * (BITS_PER_SAMPLE / 8)).toLong()
+        val rawDurationMs = if (bytesPerSec > 0L) (pcmBytes * 1000L) / bytesPerSec else 0L
+
+        if (discard) {
             file.delete()
-            return null
+            return WavStopOutcome(null, "Cancelled")
+        }
+
+        // Guard 1: Discard accidental quick tap-start -> immediate stop (< 1.3s)
+        if (rawDurationMs < MIN_VALID_DURATION_MS) {
+            file.delete()
+            return WavStopOutcome(null, "Too short")
+        }
+
+        // Guard 2: Tap-thump-filtered acoustic energy check (ignore initial 200ms & final 100ms
+        // where finger taps on screen glass create artificial RMS spikes)
+        val rmsSnapshot = synchronized(waveformLock) { ArrayList(rawRmsFrames) }
+        if (rmsSnapshot.isNotEmpty()) {
+            val startIdx = min(LEADING_TAP_FRAMES_TO_SKIP, rmsSnapshot.size)
+            val endIdx = maxOf(startIdx, rmsSnapshot.size - TRAILING_TAP_FRAMES_TO_SKIP)
+            val interior = rmsSnapshot.subList(startIdx, endIdx)
+            if (interior.isNotEmpty()) {
+                var speechFrames = 0
+                var peakInteriorRms = 0.0
+                for (rms in interior) {
+                    if (rms >= MIN_SPEECH_RMS) speechFrames++
+                    if (rms > peakInteriorRms) peakInteriorRms = rms
+                }
+                if (speechFrames < MIN_INTERIOR_SPEECH_FRAMES && peakInteriorRms < PEAK_SPEECH_RMS_BYPASS) {
+                    file.delete()
+                    return WavStopOutcome(null, "No speech")
+                }
+            }
         }
 
         try {
             writeWavHeader(file, pcmBytes)
         } catch (_: Throwable) {
             file.delete()
-            return null
+            return WavStopOutcome(null, "Error")
         }
 
-        val durationMs = ((pcmBytes * 1000L) / (SAMPLE_RATE * CHANNELS * (BITS_PER_SAMPLE / 8))).coerceAtLeast(1000L)
+        val durationMs = rawDurationMs.coerceAtLeast(1000L)
         val levelsSnapshot = synchronized(waveformLock) { downsampleLevels(rawLevels) }
 
-        return WavRecordingResult(
-            id = captureId,
-            uri = Uri.fromFile(file).toString(),
-            durationMs = durationMs,
-            sizeBytes = file.length(),
-            waveformSamples = levelsSnapshot,
-            createdAtMs = startTimeMs,
+        return WavStopOutcome(
+            result = WavRecordingResult(
+                id = captureId,
+                uri = Uri.fromFile(file).toString(),
+                durationMs = durationMs,
+                sizeBytes = file.length(),
+                waveformSamples = levelsSnapshot,
+                createdAtMs = startTimeMs,
+            ),
+            discardReason = null,
         )
     }
 
@@ -402,6 +453,464 @@ object MukiOverlayCaptureStore {
 `;
 
 /**
+ * Custom 60fps native Android Canvas view rendering Muki's animated mascot character
+ * directly inside the floating overlay badge:
+ * - IDLE: Calm smiling Muki on warm cream paper (#FCF9F0) with occasional gentle eye blinks (~0% idle CPU).
+ * - LISTENING: Muki leans in curiously, opens wide attentive eyes with catchlights,
+ *   pulses its terracotta orb & upper-right sparks live with voice amplitude.
+ * - SAVED: Joyful bounce with happy arched eyes and glowing sage ring.
+ * - DISCARDED: Gentle head-shake with squinted eyes for accidental taps.
+ */
+const MASCOT_BADGE_VIEW_KT = `package ${PACKAGE_NAME}
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.sin
+
+class MukiMascotBadgeView(context: Context) : View(context) {
+
+    enum class State {
+        IDLE,
+        LISTENING,
+        SAVED,
+        DISCARDED
+    }
+
+    companion object {
+        private const val COLOR_PAPER = 0xFFFCF9F0.toInt()
+        private const val COLOR_TEAL = 0xFF244C58.toInt()
+        private const val COLOR_TERRA = 0xFFA0471D.toInt()
+        private const val COLOR_TERRA_BRIGHT = 0xFFC85D2A.toInt()
+        private const val COLOR_RING_IDLE = 0x3D244C58.toInt()
+        private const val COLOR_RING_LISTEN = 0xFFC8643B.toInt()
+        private const val COLOR_RING_SAVED = 0xFF2F6F55.toInt()
+        private const val COLOR_RING_DISCARD = 0xFF6B737A.toInt()
+    }
+
+    private var currentState: State = State.IDLE
+    private var voiceLevel: Float = 0f
+    private var smoothedVoiceLevel: Float = 0f
+    private var listenPhase: Float = 0f
+    private var blinkProgress: Float = 0f // 0 = open, 1 = closed blink
+    private var reactionProgress: Float = 0f
+
+    private var listenAnimator: ValueAnimator? = null
+    private var blinkAnimator: ValueAnimator? = null
+    private var reactionAnimator: ValueAnimator? = null
+    private val uiHandler = Handler(Looper.getMainLooper())
+
+    private val idleBlinkRunnable = object : Runnable {
+        override fun run() {
+            if (!isAttachedToWindow) return
+            triggerBlink()
+            val nextDelay = if (currentState == State.LISTENING) 3200L else 4800L
+            uiHandler.postDelayed(this, nextDelay)
+        }
+    }
+
+    private val paperPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = COLOR_PAPER
+        style = Paint.Style.FILL
+    }
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = COLOR_RING_IDLE
+        style = Paint.Style.STROKE
+    }
+    private val tealFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = COLOR_TEAL
+        style = Paint.Style.FILL
+    }
+    private val faceFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = COLOR_PAPER
+        style = Paint.Style.FILL
+    }
+    private val faceContourPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = COLOR_PAPER
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val eyeStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = COLOR_TEAL
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val terraFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = COLOR_TERRA
+        style = Paint.Style.FILL
+    }
+    private val sparkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = COLOR_TERRA
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val orbGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x33C8643B.toInt()
+        style = Paint.Style.FILL
+    }
+
+    private val hoodPath = Path()
+    private val tempRect = RectF()
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        scheduleIdleBlink()
+    }
+
+    override fun onDetachedFromWindow() {
+        stopAnimations()
+        super.onDetachedFromWindow()
+    }
+
+    fun setState(state: State) {
+        if (currentState == state) return
+        currentState = state
+        reactionAnimator?.cancel()
+        reactionProgress = 0f
+
+        when (state) {
+            State.IDLE -> {
+                stopListenAnimator()
+                voiceLevel = 0f
+                smoothedVoiceLevel = 0f
+                scheduleIdleBlink()
+            }
+            State.LISTENING -> {
+                startListenAnimator()
+                scheduleIdleBlink()
+            }
+            State.SAVED -> {
+                stopListenAnimator()
+                voiceLevel = 0f
+                smoothedVoiceLevel = 0f
+                startOneShotReaction(440L)
+            }
+            State.DISCARDED -> {
+                stopListenAnimator()
+                voiceLevel = 0f
+                smoothedVoiceLevel = 0f
+                startOneShotReaction(360L)
+            }
+        }
+        invalidate()
+    }
+
+    fun setVoiceLevel(level: Float) {
+        voiceLevel = level.coerceIn(0f, 1f)
+        if (currentState == State.LISTENING) {
+            invalidate()
+        }
+    }
+
+    fun stopAnimations() {
+        uiHandler.removeCallbacks(idleBlinkRunnable)
+        stopListenAnimator()
+        blinkAnimator?.cancel()
+        blinkAnimator = null
+        reactionAnimator?.cancel()
+        reactionAnimator = null
+    }
+
+    private fun scheduleIdleBlink() {
+        uiHandler.removeCallbacks(idleBlinkRunnable)
+        uiHandler.postDelayed(idleBlinkRunnable, 2800L)
+    }
+
+    private fun triggerBlink() {
+        blinkAnimator?.cancel()
+        blinkAnimator = ValueAnimator.ofFloat(0f, 1f, 0f).apply {
+            duration = 190L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                blinkProgress = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    private fun startListenAnimator() {
+        if (listenAnimator?.isRunning == true) return
+        listenAnimator = ValueAnimator.ofFloat(0f, (2.0 * PI).toFloat()).apply {
+            duration = 1550L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                listenPhase = it.animatedValue as Float
+                // Smooth voice amplitude envelope for fluid breathing & spark pulse
+                smoothedVoiceLevel += (voiceLevel - smoothedVoiceLevel) * 0.28f
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    private fun stopListenAnimator() {
+        listenAnimator?.cancel()
+        listenAnimator = null
+        listenPhase = 0f
+    }
+
+    private fun startOneShotReaction(durationMs: Long) {
+        reactionAnimator?.cancel()
+        reactionAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                reactionProgress = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val cx = w / 2f
+        val cy = h / 2f
+        val radius = min(w, h) / 2f
+
+        // 1. Warm cream circular badge surface
+        val strokeW = when (currentState) {
+            State.LISTENING -> radius * 0.095f
+            State.SAVED -> radius * 0.095f
+            State.DISCARDED -> radius * 0.08f
+            State.IDLE -> radius * 0.06f
+        }
+        ringPaint.strokeWidth = strokeW
+        ringPaint.color = when (currentState) {
+            State.LISTENING -> COLOR_RING_LISTEN
+            State.SAVED -> COLOR_RING_SAVED
+            State.DISCARDED -> COLOR_RING_DISCARD
+            State.IDLE -> COLOR_RING_IDLE
+        }
+
+        canvas.drawCircle(cx, cy, radius - strokeW / 2f, paperPaint)
+        canvas.drawCircle(cx, cy, radius - strokeW / 2f, ringPaint)
+
+        // Compute expressive per-state motion
+        val u = radius * 0.80f
+        var bodyTiltDeg = 0f
+        var bodyDx = 0f
+        var bodyDy = 0f
+        var bodyScale = 1f
+
+        when (currentState) {
+            State.LISTENING -> {
+                // Curious gentle listening tilt & soft living breath
+                bodyTiltDeg = (sin(listenPhase.toDouble()) * 6.5).toFloat()
+                bodyDy = (cos(listenPhase.toDouble() * 2.0) * u * 0.035).toFloat()
+                bodyScale = 1.02f + smoothedVoiceLevel * 0.04f
+            }
+            State.SAVED -> {
+                // Cheerful upward bounce
+                val bounce = sin(reactionProgress * PI).toFloat()
+                bodyDy = -u * 0.12f * bounce
+                bodyScale = 1f + 0.08f * bounce
+            }
+            State.DISCARDED -> {
+                // Gentle "nope / oops" horizontal head-shake
+                val shake = sin(reactionProgress * PI * 3.0).toFloat() * (1f - reactionProgress)
+                bodyDx = u * 0.14f * shake
+                bodyTiltDeg = 5f * shake
+            }
+            State.IDLE -> {
+                // Calm resting posture
+            }
+        }
+
+        // Shift mascot slightly down-left so the upper-right sparks stay centered visually
+        val anchorX = cx - u * 0.06f + bodyDx
+        val anchorY = cy + u * 0.10f + bodyDy
+
+        canvas.save()
+        canvas.translate(anchorX, anchorY)
+        canvas.scale(bodyScale, bodyScale)
+        canvas.rotate(bodyTiltDeg)
+
+        // 2. Deep slate-teal hooded body silhouette (organic rounded dome + cradling left arm)
+        hoodPath.reset()
+        hoodPath.moveTo(-0.56f * u, 0.28f * u)
+        hoodPath.cubicTo(-0.78f * u, 0.06f * u, -0.74f * u, -0.58f * u, -0.10f * u, -0.68f * u)
+        hoodPath.cubicTo(0.36f * u, -0.74f * u, 0.62f * u, -0.26f * u, 0.64f * u, 0.12f * u)
+        hoodPath.cubicTo(0.66f * u, 0.42f * u, 0.30f * u, 0.56f * u, -0.14f * u, 0.56f * u)
+        hoodPath.cubicTo(-0.46f * u, 0.56f * u, -0.66f * u, 0.44f * u, -0.56f * u, 0.28f * u)
+        hoodPath.close()
+        canvas.drawPath(hoodPath, tealFillPaint)
+
+        // 3. Warm cream inner face oval (slightly tilted like the Muki logo)
+        canvas.save()
+        canvas.rotate(-10f)
+        tempRect.set(-0.46f * u, -0.45f * u, 0.44f * u, 0.32f * u)
+        canvas.drawOval(tempRect, faceFillPaint)
+        canvas.restore()
+
+        // 4. Expressive eyes!
+        drawEyes(canvas, u)
+
+        // 5. Warm terracotta orb held by Muki (pulses & brightens while listening!)
+        val orbScale = if (currentState == State.LISTENING) {
+            1f + smoothedVoiceLevel * 0.16f + (sin(listenPhase.toDouble() * 2.0).toFloat() * 0.025f)
+        } else if (currentState == State.SAVED) {
+            1f + sin(reactionProgress * PI).toFloat() * 0.10f
+        } else {
+            1f
+        }
+        canvas.save()
+        canvas.translate(0.14f * u, 0.28f * u)
+        canvas.rotate(-10f)
+        canvas.scale(orbScale, orbScale)
+        if (currentState == State.LISTENING && smoothedVoiceLevel > 0.05f) {
+            tempRect.set(-0.44f * u, -0.35f * u, 0.44f * u, 0.35f * u)
+            orbGlowPaint.alpha = (45 + (smoothedVoiceLevel * 95f).toInt()).coerceIn(35, 145)
+            canvas.drawOval(tempRect, orbGlowPaint)
+        }
+        terraFillPaint.color = if (currentState == State.LISTENING && smoothedVoiceLevel > 0.22f) {
+            COLOR_TERRA_BRIGHT
+        } else {
+            COLOR_TERRA
+        }
+        tempRect.set(-0.37f * u, -0.29f * u, 0.37f * u, 0.29f * u)
+        canvas.drawOval(tempRect, terraFillPaint)
+        canvas.restore()
+
+        // 6. Left cradling arm & right little paw with crisp cream separation stroke
+        faceContourPaint.strokeWidth = 0.055f * u
+        // Left paw
+        canvas.save()
+        canvas.translate(-0.28f * u, 0.34f * u)
+        canvas.rotate(14f)
+        tempRect.set(-0.34f * u, -0.20f * u, 0.26f * u, 0.20f * u)
+        canvas.drawOval(tempRect, faceContourPaint)
+        canvas.drawOval(tempRect, tealFillPaint)
+        canvas.restore()
+
+        // Right paw
+        canvas.save()
+        canvas.translate(0.56f * u, 0.25f * u)
+        canvas.rotate(-22f)
+        tempRect.set(-0.17f * u, -0.17f * u, 0.17f * u, 0.19f * u)
+        canvas.drawOval(tempRect, faceContourPaint)
+        canvas.drawOval(tempRect, tealFillPaint)
+        canvas.restore()
+
+        // 7. Two terracotta sparks above-right (dance & react live when listening!)
+        drawSparks(canvas, u)
+
+        canvas.restore()
+    }
+
+    private fun drawEyes(canvas: Canvas, u: Float) {
+        val leftX = -0.17f * u
+        val leftY = -0.10f * u
+        val rightX = 0.16f * u
+        val rightY = -0.17f * u
+
+        when (currentState) {
+            State.LISTENING -> {
+                // Wide attentive listening eyes with specular catchlights (squish smoothly on blink)
+                val openFactor = (1f - blinkProgress * 0.85f).coerceIn(0.15f, 1f)
+                val eyeRx = 0.075f * u
+                val eyeRy = 0.095f * u * openFactor
+                // Subtle curious gaze shift following head tilt
+                val lookX = (sin(listenPhase.toDouble()) * 0.018 * u).toFloat()
+                val lookY = -0.012f * u
+
+                tempRect.set(leftX - eyeRx, leftY - eyeRy, leftX + eyeRx, leftY + eyeRy)
+                canvas.drawOval(tempRect, tealFillPaint)
+                tempRect.set(rightX - eyeRx, rightY - eyeRy, rightX + eyeRx, rightY + eyeRy)
+                canvas.drawOval(tempRect, tealFillPaint)
+
+                if (openFactor > 0.45f) {
+                    val dotR = 0.028f * u
+                    canvas.drawCircle(leftX + lookX + 0.022f * u, leftY + lookY - 0.022f * u, dotR, faceFillPaint)
+                    canvas.drawCircle(rightX + lookX + 0.022f * u, rightY + lookY - 0.022f * u, dotR, faceFillPaint)
+                }
+            }
+            State.DISCARDED -> {
+                // Gentle horizontal squinted lines ("oops / too short")
+                eyeStrokePaint.strokeWidth = 0.068f * u
+                canvas.drawLine(leftX - 0.08f * u, leftY, leftX + 0.08f * u, leftY - 0.02f * u, eyeStrokePaint)
+                canvas.drawLine(rightX - 0.08f * u, rightY + 0.02f * u, rightX + 0.08f * u, rightY, eyeStrokePaint)
+            }
+            State.IDLE, State.SAVED -> {
+                // Adorable smiling upward arcs (^ ^) matching the Muki logo
+                val arcScaleY = if (currentState == State.SAVED) {
+                    1.15f
+                } else {
+                    (1f - blinkProgress * 0.72f).coerceIn(0.22f, 1f)
+                }
+                eyeStrokePaint.strokeWidth = 0.072f * u
+                val r = 0.095f * u
+
+                canvas.save()
+                canvas.translate(leftX, leftY)
+                canvas.rotate(-12f)
+                tempRect.set(-r, -r * arcScaleY, r, r * arcScaleY)
+                canvas.drawArc(tempRect, 195f, 150f, false, eyeStrokePaint)
+                canvas.restore()
+
+                canvas.save()
+                canvas.translate(rightX, rightY)
+                canvas.rotate(-12f)
+                tempRect.set(-r, -r * arcScaleY, r, r * arcScaleY)
+                canvas.drawArc(tempRect, 195f, 150f, false, eyeStrokePaint)
+                canvas.restore()
+            }
+        }
+    }
+
+    private fun drawSparks(canvas: Canvas, u: Float) {
+        val sparkBoost = when (currentState) {
+            State.LISTENING -> 0.06f + smoothedVoiceLevel * 0.22f +
+                (sin(listenPhase.toDouble() * 3.0).toFloat() * 0.04f)
+            State.SAVED -> sin(reactionProgress * PI).toFloat() * 0.16f
+            else -> 0f
+        }
+        sparkPaint.strokeWidth = (0.095f + sparkBoost * 0.06f) * u
+        sparkPaint.color = if (currentState == State.DISCARDED) {
+            COLOR_RING_DISCARD
+        } else if (currentState == State.LISTENING && smoothedVoiceLevel > 0.2f) {
+            COLOR_TERRA_BRIGHT
+        } else {
+            COLOR_TERRA
+        }
+
+        // Upper spark (steeper angle)
+        val s1StartX = (0.50f + sparkBoost * 0.18f) * u
+        val s1StartY = (-0.64f - sparkBoost * 0.24f) * u
+        val s1EndX = (0.56f + sparkBoost * 0.26f) * u
+        val s1EndY = (-0.84f - sparkBoost * 0.42f) * u
+        canvas.drawLine(s1StartX, s1StartY, s1EndX, s1EndY, sparkPaint)
+
+        // Lower-right spark (flatter angle)
+        val s2StartX = (0.66f + sparkBoost * 0.22f) * u
+        val s2StartY = (-0.49f - sparkBoost * 0.14f) * u
+        val s2EndX = (0.85f + sparkBoost * 0.40f) * u
+        val s2EndY = (-0.59f - sparkBoost * 0.22f) * u
+        canvas.drawLine(s2StartX, s2StartY, s2EndX, s2EndY, sparkPaint)
+    }
+}
+`;
+
+/**
  * Always-on Android Floating Voice Badge Foreground Service.
  * - Idle state uses FOREGROUND_SERVICE_TYPE_SPECIAL_USE (zero green mic indicator).
  * - Recording state promotes to SPECIAL_USE | MICROPHONE, pulses with live voice amplitude,
@@ -469,8 +978,10 @@ class MukiFloatingOverlayService : Service() {
         private const val COLOR_RECORDING_BG = 0xFFC8643B.toInt()
         private const val COLOR_RECORDING_HALO = 0x55C8643B.toInt()
         private const val COLOR_SAVED_BG = 0xFF2F6F55.toInt()
+        private const val COLOR_DISCARDED_BG = 0xFF5A6268.toInt()
         private const val COLOR_DISMISS_BG = 0xCC191816.toInt()
         private const val COLOR_DISMISS_HOT = 0xEEB83A2D.toInt()
+        private const val POST_STOP_COOLDOWN_MS = 450L
 
         @Volatile
         var isRunning: Boolean = false
@@ -503,8 +1014,7 @@ class MukiFloatingOverlayService : Service() {
     private var badgeParams: WindowManager.LayoutParams? = null
     private var haloView: View? = null
     private var orbButton: FrameLayout? = null
-    private var orbBg: GradientDrawable? = null
-    private var orbIcon: ImageView? = null
+    private var mascotView: MukiMascotBadgeView? = null
     private var timerPill: TextView? = null
 
     private var dismissContainer: FrameLayout? = null
@@ -514,6 +1024,8 @@ class MukiFloatingOverlayService : Service() {
     private var isOverDismiss = false
 
     private var savedFlashActive = false
+    private var discardedFlashLabel: String? = null
+    private var lastStopTimestampMs = 0L
     private var edgeSnapAnimator: ValueAnimator? = null
 
     private val timerTicker = object : Runnable {
@@ -663,15 +1175,15 @@ class MukiFloatingOverlayService : Service() {
         val dm = resources.displayMetrics
         val (savedRight, savedYFrac) = MukiOverlayCaptureStore.loadPosition(this)
 
-        val orbSizePx = dp(56)
-        val haloSizePx = dp(68)
+        val orbSizePx = dp(58)
+        val haloSizePx = dp(74)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             clipChildren = false
             clipToPadding = false
-            alpha = 0.9f
+            alpha = 0.94f
         }
 
         val orbFrame = FrameLayout(this).apply {
@@ -691,25 +1203,21 @@ class MukiFloatingOverlayService : Service() {
             scaleY = 0.85f
         }
 
-        val bg = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(COLOR_IDLE_BG)
-            setStroke(dp(1.5f), COLOR_IDLE_BORDER)
-        }
-
         val orb = FrameLayout(this).apply {
             layoutParams = FrameLayout.LayoutParams(orbSizePx, orbSizePx, Gravity.CENTER)
-            background = bg
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0xFFFCF9F0.toInt())
+            }
             elevation = dp(8).toFloat()
+            clipChildren = false
+            clipToPadding = false
         }
 
-        val icon = ImageView(this).apply {
-            val iconSize = dp(24)
-            layoutParams = FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER)
-            setImageResource(R.drawable.ic_muki_qs_mic)
-            setColorFilter(Color.WHITE)
+        val mascot = MukiMascotBadgeView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(orbSizePx, orbSizePx, Gravity.CENTER)
         }
-        orb.addView(icon)
+        orb.addView(mascot)
 
         orbFrame.addView(halo)
         orbFrame.addView(orb)
@@ -766,8 +1274,7 @@ class MukiFloatingOverlayService : Service() {
         badgeParams = params
         haloView = halo
         orbButton = orb
-        orbBg = bg
-        orbIcon = icon
+        mascotView = mascot
         timerPill = pill
 
         windowManager.addView(root, params)
@@ -958,6 +1465,10 @@ class MukiFloatingOverlayService : Service() {
         if (isRecordingActive) {
             stopRecordingAndQueue()
         } else {
+            // Ignore accidental jittery bounce immediately after stopping a recording
+            if (System.currentTimeMillis() - lastStopTimestampMs < POST_STOP_COOLDOWN_MS) {
+                return
+            }
             startRecording()
         }
     }
@@ -984,6 +1495,8 @@ class MukiFloatingOverlayService : Service() {
         val started = recorder.start { level ->
             mainHandler.post {
                 if (!isRecordingActive) return@post
+                val normalized = ((level - 0.14f) / 0.82f).coerceIn(0f, 1f)
+                mascotView?.setVoiceLevel(normalized)
                 val scale = 0.92f + (level * 0.30f)
                 haloView?.scaleX = scale
                 haloView?.scaleY = scale
@@ -997,6 +1510,7 @@ class MukiFloatingOverlayService : Service() {
         }
 
         savedFlashActive = false
+        discardedFlashLabel = null
         isRecordingActive = true
         vibrateLight(28L)
         renderBadgeVisuals()
@@ -1007,18 +1521,21 @@ class MukiFloatingOverlayService : Service() {
 
     private fun stopRecordingAndQueue() {
         mainHandler.removeCallbacks(timerTicker)
-        val result = recorder.stop(discard = false)
+        val outcome = recorder.stopWithOutcome(discard = false)
         isRecordingActive = false
-        vibrateLight(20L)
+        lastStopTimestampMs = System.currentTimeMillis()
 
+        val result = outcome.result
         if (result != null) {
+            vibrateLight(20L)
             MukiOverlayCaptureStore.enqueue(applicationContext, result)
             MukiFloatingOverlayBridge.emitRecordingReady(result)
             enterForeground(recording = false, savedHint = true)
             showSavedConfirmation()
         } else {
+            vibrateLight(12L)
             enterForeground(recording = false, savedHint = false)
-            renderBadgeVisuals()
+            showDiscardedFeedback(outcome.discardReason ?: "Discarded")
         }
 
         notifyStateChanged()
@@ -1026,6 +1543,7 @@ class MukiFloatingOverlayService : Service() {
 
     private fun showSavedConfirmation() {
         savedFlashActive = true
+        discardedFlashLabel = null
         renderBadgeVisuals()
         mainHandler.postDelayed({
             savedFlashActive = false
@@ -1035,39 +1553,53 @@ class MukiFloatingOverlayService : Service() {
         }, 1200L)
     }
 
+    private fun showDiscardedFeedback(label: String) {
+        savedFlashActive = false
+        discardedFlashLabel = label
+        renderBadgeVisuals()
+        mainHandler.postDelayed({
+            if (discardedFlashLabel == label) {
+                discardedFlashLabel = null
+                if (!isRecordingActive) {
+                    renderBadgeVisuals()
+                }
+            }
+        }, 950L)
+    }
+
     private fun renderBadgeVisuals() {
-        val bg = orbBg ?: return
-        val icon = orbIcon ?: return
+        val mascot = mascotView ?: return
         val halo = haloView ?: return
         val pill = timerPill ?: return
         val container = badgeContainer ?: return
 
         when {
             isRecordingActive -> {
-                bg.setColor(COLOR_RECORDING_BG)
-                bg.setStroke(dp(2f), Color.WHITE)
-                icon.setImageResource(R.drawable.ic_muki_overlay_stop)
+                mascot.setState(MukiMascotBadgeView.State.LISTENING)
                 halo.visibility = View.VISIBLE
                 pill.visibility = View.VISIBLE
                 pill.text = formatTimer(recorder.getElapsedMs())
                 container.alpha = 1f
             }
             savedFlashActive -> {
-                bg.setColor(COLOR_SAVED_BG)
-                bg.setStroke(dp(2f), Color.WHITE)
-                icon.setImageResource(R.drawable.ic_muki_overlay_check)
+                mascot.setState(MukiMascotBadgeView.State.SAVED)
                 halo.visibility = View.INVISIBLE
                 pill.visibility = View.VISIBLE
-                pill.text = "Saved"
+                pill.text = "Saved ✓"
                 container.alpha = 1f
             }
+            discardedFlashLabel != null -> {
+                mascot.setState(MukiMascotBadgeView.State.DISCARDED)
+                halo.visibility = View.INVISIBLE
+                pill.visibility = View.VISIBLE
+                pill.text = discardedFlashLabel
+                container.alpha = 0.96f
+            }
             else -> {
-                bg.setColor(COLOR_IDLE_BG)
-                bg.setStroke(dp(1.5f), COLOR_IDLE_BORDER)
-                icon.setImageResource(R.drawable.ic_muki_qs_mic)
+                mascot.setState(MukiMascotBadgeView.State.IDLE)
                 halo.visibility = View.INVISIBLE
                 pill.visibility = View.GONE
-                container.alpha = 0.9f
+                container.alpha = 0.94f
             }
         }
     }
@@ -1099,6 +1631,8 @@ class MukiFloatingOverlayService : Service() {
 
     private fun removeViews() {
         edgeSnapAnimator?.cancel()
+        mascotView?.stopAnimations()
+        mascotView = null
         badgeContainer?.let {
             try {
                 windowManager.removeView(it)
@@ -1638,6 +2172,7 @@ function withFloatingVoiceOverlay(config) {
 
       fs.writeFileSync(path.join(javaDir, 'MukiWavRecorder.kt'), WAV_RECORDER_KT, 'utf8');
       fs.writeFileSync(path.join(javaDir, 'MukiOverlayCaptureStore.kt'), OVERLAY_STORE_KT, 'utf8');
+      fs.writeFileSync(path.join(javaDir, 'MukiMascotBadgeView.kt'), MASCOT_BADGE_VIEW_KT, 'utf8');
       fs.writeFileSync(path.join(javaDir, 'MukiFloatingOverlayService.kt'), OVERLAY_SERVICE_KT, 'utf8');
       fs.writeFileSync(path.join(javaDir, 'MukiFloatingBadgeTileService.kt'), BADGE_TILE_SERVICE_KT, 'utf8');
       fs.writeFileSync(path.join(javaDir, 'MukiFloatingOverlayModule.kt'), OVERLAY_MODULE_KT, 'utf8');
