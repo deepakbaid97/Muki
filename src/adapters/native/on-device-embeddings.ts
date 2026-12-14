@@ -79,12 +79,29 @@ export function isEmbeddingModelDownloaded(id: ActiveSemanticModelId): boolean {
   }
 }
 
+function cleanupLegacyModelFiles(id: ActiveSemanticModelId): void {
+  const spec = getEmbeddingModelSpec(id);
+  if (!spec.legacyFilenames?.length) return;
+  try {
+    const dir = getEmbeddingModelsDir();
+    for (const oldName of spec.legacyFilenames) {
+      const legacyFile = new File(dir, oldName);
+      if (legacyFile.exists) {
+        legacyFile.delete();
+      }
+    }
+  } catch {
+    // ignore cleanup failures
+  }
+}
+
 export async function downloadEmbeddingModel(
   id: ActiveSemanticModelId,
   onProgress?: (percent: number | null) => void
 ): Promise<{ ok: boolean; message: string }> {
   const spec = getEmbeddingModelSpec(id);
   try {
+    cleanupLegacyModelFiles(id);
     const dir = getEmbeddingModelsDir();
     const target = new File(dir, spec.filename);
     if (target.exists && (target.size ?? 0) >= spec.minValidFileBytes) {
@@ -125,6 +142,7 @@ export async function deleteEmbeddingModel(id: ActiveSemanticModelId): Promise<v
     await nativeModelGovernor.releaseSlot('embedding');
     const f = getEmbeddingModelFile(id);
     if (f.exists) f.delete();
+    cleanupLegacyModelFiles(id);
   } catch {
     // ignore
   }
@@ -256,18 +274,20 @@ export class LlamaRnEmbeddingProvider implements EmbeddingProvider {
   private async initEmbeddingContext(
     runtime: EmbeddingLlamaModuleLike,
     modelUri: string,
-    poolingType: 'cls' | 'mean'
+    poolingType: 'cls' | 'mean',
+    maxContextTokens: number
   ): Promise<EmbeddingLlamaContextLike> {
-    // Pass n_parallel=1 and n_batch=n_ubatch=n_ctx=512 explicitly.
+    // Pass n_parallel=1 and n_batch=n_ubatch=n_ctx explicitly (matching the GGUF's context_length).
     // Without these, llama.rn defaults to n_parallel=8 and n_batch/n_ubatch=2048,
-    // which causes non-causal BERT embedding models (context_length=512) to fail init.
+    // which causes non-causal BERT/XLM-R embedding models to fail init.
+    const ctxLen = Math.max(256, Math.min(512, maxContextTokens));
     const baseOptions = {
       model: modelUri,
       embedding: true,
       embd_normalize: 2,
-      n_ctx: 512,
-      n_batch: 512,
-      n_ubatch: 512,
+      n_ctx: ctxLen,
+      n_batch: ctxLen,
+      n_ubatch: ctxLen,
       n_parallel: 1,
       n_threads: 4,
       n_gpu_layers: 0,
@@ -308,7 +328,12 @@ export class LlamaRnEmbeddingProvider implements EmbeddingProvider {
 
       if (!this.ctx || this.loadedModelId !== modelId) {
         await this.release();
-        this.ctx = await this.initEmbeddingContext(runtime, modelUri, spec.poolingType);
+        this.ctx = await this.initEmbeddingContext(
+          runtime,
+          modelUri,
+          spec.poolingType,
+          spec.maxContextTokens
+        );
         this.loadedModelId = modelId;
       }
 

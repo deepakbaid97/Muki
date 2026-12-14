@@ -8,6 +8,7 @@ export interface EmbeddingModelSpec {
   readonly filename: string;
   readonly url: string;
   readonly dimensions: number;
+  readonly maxContextTokens: number;
   readonly poolingType: 'cls' | 'mean';
   readonly queryPrefix: string;
   readonly passagePrefix: string;
@@ -18,11 +19,14 @@ export interface EmbeddingModelSpec {
    */
   readonly minCosineThreshold: number;
   readonly minValidFileBytes: number;
+  /** Old filenames from previous model revisions to clean up automatically. */
+  readonly legacyFilenames?: readonly string[];
 }
 
 /**
  * OCP Model Strategy Registry: adding or tuning an embedding model is purely declarative.
- * Both URLs verified live HTTP 200 on HuggingFace (Q8_0 GGUF, compatible with llama.rn).
+ * Both URLs verified live HTTP 200 on HuggingFace (modern Q8_0 GGUF with causal=false &
+ * tokenizer.ggml.model metadata required by llama.rn@0.13+).
  */
 export const EMBEDDING_MODELS: readonly EmbeddingModelSpec[] = [
   {
@@ -33,6 +37,7 @@ export const EMBEDDING_MODELS: readonly EmbeddingModelSpec[] = [
     filename: 'bge-small-en-v1.5-q8_0.gguf',
     url: 'https://huggingface.co/ggml-org/bge-small-en-v1.5-Q8_0-GGUF/resolve/main/bge-small-en-v1.5-q8_0.gguf',
     dimensions: 384,
+    maxContextTokens: 512,
     poolingType: 'cls',
     queryPrefix: 'Represent this sentence for searching relevant passages: ',
     passagePrefix: '',
@@ -42,16 +47,18 @@ export const EMBEDDING_MODELS: readonly EmbeddingModelSpec[] = [
   {
     id: 'multilingual-e5-small',
     label: 'Multilingual & Hinglish Search',
-    sizeLabel: '125 MB',
+    sizeLabel: '126 MB',
     description: 'Cross-language semantic recall for English, Hindi & Hinglish voice thoughts.',
-    filename: 'multilingual-e5-small-q8_0.gguf',
-    url: 'https://huggingface.co/cstr/multilingual-e5-small-GGUF/resolve/main/multilingual-e5-small-q8_0.gguf',
+    filename: 'multilingual-e5-small-v2-q8_0.gguf',
+    url: 'https://huggingface.co/TwinSunsLLC/multilingual-e5-small-gguf/resolve/main/multilingual-e5-small-q8_0.gguf',
     dimensions: 384,
+    maxContextTokens: 511,
     poolingType: 'mean',
     queryPrefix: 'query: ',
     passagePrefix: 'passage: ',
     minCosineThreshold: 0.78,
     minValidFileBytes: 90_000_000,
+    legacyFilenames: ['multilingual-e5-small-q8_0.gguf'],
   },
 ];
 

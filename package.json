@@ -42,6 +42,7 @@
     "pixel": "node scripts/install-pixel.cjs",
     "apk:cloud": "npx eas-cli@latest build --platform android --profile preview",
     "aab:cloud": "npx eas-cli@latest build --platform android --profile production",
+    "aab:local": "node scripts/build-aab-local.cjs",
     "submit:android": "npx eas-cli@latest submit --platform android --profile production",
     "ios": "expo run:ios",
     "web": "expo start --web",

@@ -20,15 +20,16 @@ describe('On-Device Embedding Providers (LSP + OCP Prefixes + Governor)', () => 
   it('applies model-specific query/passage prefixes and pooling types via llama.rn', async () => {
     const seenInputs: string[] = [];
     const seenPooling: string[] = [];
+    const seenCtx: number[] = [];
     let releasedCount = 0;
 
     const fakeLlama: EmbeddingLlamaModuleLike = {
       async initLlama(opts) {
         seenPooling.push(String(opts.pooling_type));
+        seenCtx.push(opts.n_ctx ?? 0);
         expect(opts.embedding).toBe(true);
-        expect(opts.n_ctx).toBe(512);
-        expect(opts.n_batch).toBe(512);
-        expect(opts.n_ubatch).toBe(512);
+        expect(opts.n_batch).toBe(opts.n_ctx);
+        expect(opts.n_ubatch).toBe(opts.n_ctx);
         expect(opts.n_parallel).toBe(1);
         return {
           async embedding(text: string) {
@@ -72,6 +73,7 @@ describe('On-Device Embedding Providers (LSP + OCP Prefixes + Governor)', () => 
 
     expect(releasedCount).toBe(1);
     expect(seenPooling).toEqual(['cls', 'mean']);
+    expect(seenCtx).toEqual([512, 511]);
     expect(seenInputs[2]).toBe('query: kal dawai');
     expect(seenInputs[3]).toBe('passage: Buy medicine tomorrow');
 

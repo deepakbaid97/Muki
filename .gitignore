@@ -13,12 +13,14 @@ expo-env.d.ts
 .kotlin/
 *.orig.*
 *.jks
+*.keystore
 *.p8
 *.p12
 *.key
 *.mobileprovision
 *.aab
 *.apk
+credentials/
 
 # Metro
 .metro-health-check*

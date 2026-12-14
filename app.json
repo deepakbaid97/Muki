@@ -59,6 +59,7 @@
         }
       ],
       "./plugins/withWindowsCmakeFix.cjs",
+      "./plugins/withLocalReleaseSigning.cjs",
       "./plugins/withPixelQuickCapture.cjs",
       "./plugins/withFloatingVoiceOverlay.cjs",
       "./plugins/withAndroidPrivacyManifest.cjs",
