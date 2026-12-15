@@ -54,6 +54,7 @@ export function PrivacySettingsModal() {
   const {
     settingsOpen,
     setSettingsOpen,
+    replayOnboarding,
     privacySettings,
     service,
     theme,
@@ -938,6 +939,15 @@ export function PrivacySettingsModal() {
                 from HuggingFace over HTTPS only when you request them.
               </Text>
               <View style={styles.rowGap}>
+                <Pressable
+                  onPress={replayOnboarding}
+                  style={[styles.pillBtn, { backgroundColor: c.surface, borderColor: c.border }]}
+                >
+                  <Ionicons name="sparkles-outline" size={14} color={c.accent} />
+                  <Text style={[styles.pillText, { color: c.accent, textTransform: 'none' }]}>
+                    Replay Welcome Intro
+                  </Text>
+                </Pressable>
                 <Pressable
                   onPress={() => {
                     Linking.openURL(PRIVACY_POLICY_URL).catch(() => {

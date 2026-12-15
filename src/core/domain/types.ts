@@ -218,6 +218,8 @@ export interface PrivacySettings {
   readonly locationRemindersEnabled: boolean;
   readonly themePreference: 'system' | 'light' | 'dark';
   readonly showDemoData: boolean;
+  /** Tracks whether first-run onboarding has been completed or skipped */
+  readonly hasCompletedOnboarding: boolean;
   /** Optional isolated experimental AI Labs settings (never stores secrets/API keys) */
   readonly aiLabs?: import('../../features/ai-labs/types').AiLabsConfig;
 }
@@ -231,6 +233,7 @@ export const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = {
   locationRemindersEnabled: false,
   themePreference: 'system',
   showDemoData: false,
+  hasCompletedOnboarding: false,
 };
 
 export interface ExtractedTaskDraft {

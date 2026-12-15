@@ -29,6 +29,7 @@ import {
   WeeklyOverview,
 } from '../../core/domain/types';
 import { CaptureOutcome, MukiService, VoiceCaptureInput } from '../../core/usecases/muki-service';
+import { shouldShowOnboarding } from '../../core/usecases/onboarding-flow';
 import { DARK_THEME, LIGHT_THEME, MukiTheme } from '../theme/tokens';
 
 export type ActiveTab = 'now' | 'vault' | 'week';
@@ -50,6 +51,9 @@ interface MukiContextValue {
   readonly setReviewSheetOpen: (open: boolean) => void;
   readonly settingsOpen: boolean;
   readonly setSettingsOpen: (open: boolean) => void;
+  readonly onboardingOpen: boolean;
+  readonly replayOnboarding: () => void;
+  readonly closeOnboarding: () => void;
   readonly toastMessage: string | null;
   readonly showToast: (msg: string) => void;
 
@@ -97,6 +101,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
   const [selectedMemoryId, setSelectedMemoryId] = useState<string | null>(null);
   const [reviewSheetOpen, setReviewSheetOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Serializes background Whisper + on-device LLM jobs so back-to-back captures
@@ -176,13 +181,39 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       await service.initialize();
       if (!active) return;
+      const [settings, allMems] = await Promise.all([
+        service.getPrivacySettings(),
+        service.listMemories({ includeDemo: true }),
+      ]);
+      if (!active) return;
+      const showIntro = shouldShowOnboarding({
+        hasCompletedOnboarding: Boolean(settings.hasCompletedOnboarding),
+        existingMemoryCount: allMems.length,
+      });
+      // Silently mark upgraders with existing memories as onboarded
+      if (!settings.hasCompletedOnboarding && allMems.length > 0) {
+        await service.updatePrivacySettings({ hasCompletedOnboarding: true }).catch(() => {});
+      }
+      if (!active) return;
       await refreshAll();
-      if (active) setReady(true);
+      if (active) {
+        setOnboardingOpen(showIntro);
+        setReady(true);
+      }
     })();
     return () => {
       active = false;
     };
   }, [service, refreshAll]);
+
+  const replayOnboarding = useCallback(() => {
+    setSettingsOpen(false);
+    setOnboardingOpen(true);
+  }, []);
+
+  const closeOnboarding = useCallback(() => {
+    setOnboardingOpen(false);
+  }, []);
 
   useEffect(() => {
     if (!ready) return;
@@ -208,8 +239,10 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       const parsed = Linking.parse(url);
       if (parsed.path === 'capture' || parsed.hostname === 'capture') {
         const mode = parsed.queryParams?.mode === 'text' ? 'text' : 'voice';
+        setOnboardingOpen(false);
         openCapture(mode);
       } else if (parsed.path === 'overlay-setup' || parsed.hostname === 'overlay-setup') {
+        setOnboardingOpen(false);
         setSettingsOpen(true);
         showToast('Enable Floating Voice Badge permissions below');
       }
@@ -445,6 +478,9 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       setReviewSheetOpen,
       settingsOpen,
       setSettingsOpen,
+      onboardingOpen,
+      replayOnboarding,
+      closeOnboarding,
       toastMessage,
       showToast,
       memories,
@@ -481,6 +517,9 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       selectedMemoryId,
       reviewSheetOpen,
       settingsOpen,
+      onboardingOpen,
+      replayOnboarding,
+      closeOnboarding,
       toastMessage,
       showToast,
       memories,
