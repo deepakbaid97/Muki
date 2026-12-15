@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -9,7 +9,10 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { getDeviceCapabilities } from '../../adapters/native/device-capabilities';
 import { PrivacySettings } from '../../core/domain/types';
+import { recommendLocalModels } from '../../core/engines/model-recommender';
+import { SegmentedPill, SettingsSection } from '../../ui/components/settings/SettingsPrimitives';
 import { MukiTheme } from '../../ui/theme/tokens';
 import {
   ON_DEVICE_LLM_MODELS,
@@ -38,16 +41,23 @@ interface Props {
   readonly privacySettings: PrivacySettings;
   readonly onUpdatePrivacy: (patch: Partial<PrivacySettings>) => Promise<void>;
   readonly onToast: (msg: string) => void;
-  /** When true, renders expanded directly inside its dedicated Settings sub-view */
+  /** Retained for backwards compatibility */
   readonly embedded?: boolean;
 }
 
-const MODE_OPTIONS: { id: AiLabsEngineMode; label: string }[] = [
-  { id: 'off', label: 'Off' },
+type EngineTab = 'builtin' | 'on-device' | 'custom';
+type CustomProviderMode = Extract<AiLabsEngineMode, 'cloud-llm' | 'kev-local' | 'jev-cloud'>;
+
+const ENGINE_TABS: readonly { id: EngineTab; label: string }[] = [
+  { id: 'builtin', label: 'Built-in' },
+  { id: 'on-device', label: 'On-Device AI' },
+  { id: 'custom', label: 'Custom' },
+];
+
+const CUSTOM_PROVIDER_OPTIONS: readonly { id: CustomProviderMode; label: string }[] = [
+  { id: 'cloud-llm', label: 'Cloud LLM' },
   { id: 'kev-local', label: 'Local Kev' },
   { id: 'jev-cloud', label: 'Cloud Jev' },
-  { id: 'on-device-llm', label: 'On-Device LLM' },
-  { id: 'cloud-llm', label: 'Cloud LLM' },
 ];
 
 const VENDOR_DEFAULTS: Record<CloudLlmVendor, string> = {
@@ -56,25 +66,40 @@ const VENDOR_DEFAULTS: Record<CloudLlmVendor, string> = {
   openrouter: 'qwen/qwen-2.5-7b-instruct',
 };
 
+function resolveActiveTab(labs: AiLabsConfig): EngineTab {
+  if (!labs.enabled || labs.mode === 'off') return 'builtin';
+  if (labs.mode === 'on-device-llm') return 'on-device';
+  return 'custom';
+}
+
+function isCustomMode(mode: AiLabsEngineMode): mode is CustomProviderMode {
+  return mode === 'cloud-llm' || mode === 'kev-local' || mode === 'jev-cloud';
+}
+
 /**
- * Self-contained, removable AI Labs experimentation card.
- * API keys are written strictly to hardware SecureStore (never SQLite or exports)
- * and can be removed individually or wiped completely with zero trace.
+ * Calm engine chooser for Muki's AI Understanding settings:
+ * Built-in (instant 0 MB offline) | On-Device AI (local GGUF) | Custom (BYOK / LAN).
+ * Secrets remain strictly in hardware SecureStore (never SQLite or exports).
  */
 export function AiLabsSettingsSection({
   theme,
   privacySettings,
   onUpdatePrivacy,
   onToast,
-  embedded = false,
 }: Props) {
   const c = theme.colors;
+  const f = theme.fonts;
   const labs: AiLabsConfig = {
     ...DEFAULT_AI_LABS_CONFIG,
     ...(privacySettings.aiLabs ?? {}),
   };
 
   const [vault] = useState(() => createAiLabsSecureVault());
+  const deviceRecommendation = useMemo(() => recommendLocalModels(getDeviceCapabilities()), []);
+  const [lastCustomMode, setLastCustomMode] = useState<CustomProviderMode>(
+    isCustomMode(labs.mode) ? labs.mode : 'cloud-llm'
+  );
+
   const [hasJevKey, setHasJevKey] = useState(false);
   const [hasKevToken, setHasKevToken] = useState(false);
   const [hasCloudKey, setHasCloudKey] = useState(false);
@@ -88,11 +113,15 @@ export function AiLabsSettingsSection({
   const [cloudModelDraft, setCloudModelDraft] = useState(labs.cloudLlmModel);
   const [cloudKeyDraft, setCloudKeyDraft] = useState('');
 
-  const [expanded, setExpanded] = useState(embedded || labs.enabled);
   const [downloadingId, setDownloadingId] = useState<OnDeviceLlmModelId | null>(null);
   const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [, setTick] = useState(0);
+
+  const activeTab = resolveActiveTab(labs);
+  const activeCustomMode: CustomProviderMode = isCustomMode(labs.mode)
+    ? labs.mode
+    : lastCustomMode;
 
   const refreshKeyPresence = async () => {
     const [j, k, cl] = await Promise.all([
@@ -112,6 +141,25 @@ export function AiLabsSettingsSection({
   const updateLabs = async (patch: Partial<AiLabsConfig>) => {
     const next: AiLabsConfig = { ...labs, ...patch };
     await onUpdatePrivacy({ aiLabs: next });
+  };
+
+  const handleSelectTab = async (tab: EngineTab) => {
+    setStatusMsg(null);
+    if (tab === 'builtin') {
+      await updateLabs({ enabled: false, mode: 'off' });
+      return;
+    }
+    if (tab === 'on-device') {
+      await updateLabs({ enabled: true, mode: 'on-device-llm' });
+      return;
+    }
+    await updateLabs({ enabled: true, mode: activeCustomMode });
+  };
+
+  const handleSelectCustomMode = async (mode: CustomProviderMode) => {
+    setStatusMsg(null);
+    setLastCustomMode(mode);
+    await updateLabs({ enabled: true, mode });
   };
 
   const handleSaveSecret = async (
@@ -135,7 +183,7 @@ export function AiLabsSettingsSection({
     onToast(`${label} removed`);
   };
 
-  const handleEraseAllLabs = async () => {
+  const handleEraseAll = async () => {
     await vault.eraseAllLabsSecrets();
     await eraseAllLabsModels();
     await onUpdatePrivacy({ aiLabs: { ...DEFAULT_AI_LABS_CONFIG } });
@@ -145,80 +193,321 @@ export function AiLabsSettingsSection({
     setCustomGgufDraft('');
     await refreshKeyPresence();
     setTick((t) => t + 1);
-    setStatusMsg('All AI Labs keys, downloaded GGUF models, and settings erased.');
-    onToast('AI Labs wiped with zero trace');
+    setStatusMsg('Downloaded models and stored keys cleared.');
+    onToast('Downloaded models & keys cleared');
   };
 
-  return (
-    <View
-      style={[
-        styles.card,
-        {
-          backgroundColor: embedded ? c.surface : c.bg,
-          borderColor: c.border,
-          borderRadius: embedded ? 20 : 14,
-          padding: embedded ? 16 : 14,
-        },
-      ]}
-    >
-      {/* Collapsible Advanced Drawer Header (hidden when already in dedicated sub-view) */}
-      {!embedded && (
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => setExpanded((prev) => !prev)}
-          style={styles.rowBetween}
-        >
-          <View style={{ flex: 1, gap: 2 }}>
-            <Text style={[styles.cardTitle, { color: c.textPrimary }]}>
-              Advanced · Experimental AI Labs
-            </Text>
-            <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
-              {labs.enabled
-                ? `Active (${MODE_OPTIONS.find((m) => m.id === labs.mode)?.label ?? labs.mode})`
-                : 'Optional developer sandbox for local GGUF or BYOK classification.'}
-            </Text>
-          </View>
-          <Ionicons
-            name={expanded ? 'chevron-up' : 'chevron-down'}
-            size={18}
-            color={c.textSecondary}
-          />
-        </Pressable>
-      )}
+  const anyModelDownloaded =
+    ON_DEVICE_LLM_MODELS.some((m) => isLabsModelDownloaded(m.id)) ||
+    isLabsModelDownloaded('custom');
+  const hasStoredArtifacts = anyModelDownloaded || hasJevKey || hasKevToken || hasCloudKey;
 
-      {(embedded || expanded) && (
-        <View style={{ gap: 12, marginTop: 4 }}>
-          {/* Master Kill-Switch */}
-          <View style={styles.rowBetween}>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.subTitle, { color: c.textPrimary }]}>
-                Enable AI Labs
-              </Text>
-              <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
-                Isolated sandbox for Kev/Jev decision models, on-device GGUF models, or temporary API keys. Turn off anytime with zero core impact.
+  return (
+    <View style={styles.container}>
+      {/* Primary Engine Chooser (mirrors Voice Transcription pattern) */}
+      <SegmentedPill
+        theme={theme}
+        fullWidth
+        options={ENGINE_TABS}
+        value={activeTab}
+        onChange={(tab) => {
+          handleSelectTab(tab).catch(() => {});
+        }}
+      />
+
+      {/* TAB 1: BUILT-IN (Instant 0 MB Offline) */}
+      {activeTab === 'builtin' && (
+        <SettingsSection theme={theme} title="BUILT-IN ENGINE">
+          <View style={styles.builtinCard}>
+            <View style={styles.builtinHeader}>
+              <Ionicons name="checkmark-circle" size={19} color={c.success} />
+              <Text style={[styles.rowTitle, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
+                Ready offline · 0 MB download
               </Text>
             </View>
-            <Switch
-              value={labs.enabled}
-              onValueChange={(val) =>
-                updateLabs({ enabled: val, mode: val && labs.mode === 'off' ? 'kev-local' : labs.mode })
-              }
-            />
+            <Text style={[styles.rowDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+              Instant extraction for tasks, reminders, commitments, and notes with zero extra
+              battery or memory usage.
+            </Text>
           </View>
+        </SettingsSection>
+      )}
 
-      {labs.enabled && (
-        <View style={{ gap: 12, marginTop: 4 }}>
-          {/* Mode selector pills */}
-          <View style={styles.rowWrap}>
-            {MODE_OPTIONS.map((opt) => {
-              const active = labs.mode === opt.id;
+      {/* TAB 2: ON-DEVICE AI MODELS */}
+      {activeTab === 'on-device' && (
+        <>
+          <SettingsSection theme={theme} title="ON-DEVICE MODELS">
+            {ON_DEVICE_LLM_MODELS.map((m) => {
+              const downloaded = isLabsModelDownloaded(m.id);
+              const selected = downloaded && labs.onDeviceModelId === m.id;
+              const busy = downloadingId === m.id;
+              const isRecommended = deviceRecommendation.recommendedLlmId === m.id;
+
+              return (
+                <View key={m.id} style={styles.modelRow}>
+                  <Pressable
+                    style={styles.modelLeft}
+                    onPress={() => {
+                      if (downloaded) {
+                        updateLabs({ enabled: true, mode: 'on-device-llm', onDeviceModelId: m.id });
+                      }
+                    }}
+                  >
+                    <View
+                      style={[
+                        styles.radioCircle,
+                        {
+                          borderColor: selected ? c.accent : c.borderStrong,
+                          backgroundColor: selected ? c.accent : 'transparent',
+                        },
+                      ]}
+                    >
+                      {selected && <Ionicons name="checkmark" size={13} color={c.accentText} />}
+                    </View>
+
+                    <View style={styles.modelMeta}>
+                      <View style={styles.modelTitleWrap}>
+                        <Text
+                          style={[
+                            styles.rowTitle,
+                            { color: c.textPrimary, fontFamily: f.sansSemiBold },
+                          ]}
+                        >
+                          {m.label}
+                        </Text>
+                        <View style={[styles.sizePill, { backgroundColor: c.surfaceElevated }]}>
+                          <Text
+                            style={[
+                              styles.sizePillText,
+                              { color: c.textSecondary, fontFamily: f.sansMedium },
+                            ]}
+                          >
+                            {m.sizeLabel}
+                          </Text>
+                        </View>
+                        {isRecommended && (
+                          <View style={[styles.sizePill, { backgroundColor: c.accentSoft }]}>
+                            <Text
+                              style={[
+                                styles.sizePillText,
+                                { color: c.accent, fontFamily: f.sansSemiBold },
+                              ]}
+                            >
+                              Recommended
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                      <Text
+                        numberOfLines={2}
+                        style={[
+                          styles.rowDesc,
+                          { color: c.textSecondary, fontFamily: f.sansRegular },
+                        ]}
+                      >
+                        {m.description}
+                      </Text>
+                    </View>
+                  </Pressable>
+
+                  {downloaded ? (
+                    <View style={styles.modelActions}>
+                      <Pressable
+                        onPress={() =>
+                          updateLabs({
+                            enabled: true,
+                            mode: 'on-device-llm',
+                            onDeviceModelId: m.id,
+                          })
+                        }
+                        style={[
+                          styles.statusPill,
+                          {
+                            backgroundColor: selected
+                              ? isOnDeviceLlmRuntimeAvailable()
+                                ? c.successSoft
+                                : c.warningSoft
+                              : c.surfaceElevated,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.statusPillText,
+                            {
+                              color: selected
+                                ? isOnDeviceLlmRuntimeAvailable()
+                                  ? c.success
+                                  : c.warning
+                                : c.textSecondary,
+                              fontFamily: f.sansSemiBold,
+                            },
+                          ]}
+                        >
+                          {selected
+                            ? isOnDeviceLlmRuntimeAvailable()
+                              ? 'Active ✓'
+                              : 'Saved'
+                            : 'Use'}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        accessibilityLabel={`Delete ${m.label}`}
+                        onPress={async () => {
+                          await deleteLabsModel(m.id);
+                          setTick((t) => t + 1);
+                          setStatusMsg(`${m.label} deleted from device.`);
+                        }}
+                        hitSlop={8}
+                      >
+                        <Ionicons name="trash-outline" size={16} color={c.textMuted} />
+                      </Pressable>
+                    </View>
+                  ) : (
+                    <Pressable
+                      disabled={downloadingId !== null}
+                      onPress={async () => {
+                        setDownloadingId(m.id);
+                        setDownloadPercent(0);
+                        setStatusMsg(`Downloading ${m.label} (${m.sizeLabel})…`);
+                        const res = await downloadLabsModel(m.id, undefined, (pct) => {
+                          setDownloadPercent(pct);
+                          if (pct !== null) {
+                            setStatusMsg(`Downloading ${m.label} · ${pct}%`);
+                          }
+                        });
+                        setDownloadingId(null);
+                        setDownloadPercent(null);
+                        setTick((t) => t + 1);
+                        setStatusMsg(res.message);
+                        if (res.ok) {
+                          await updateLabs({
+                            enabled: true,
+                            mode: 'on-device-llm',
+                            onDeviceModelId: m.id,
+                          });
+                        }
+                      }}
+                      style={[styles.statusPill, { backgroundColor: c.accentSoft }]}
+                    >
+                      {busy ? (
+                        downloadPercent !== null ? (
+                          <Text
+                            style={[
+                              styles.statusPillText,
+                              { color: c.accent, fontFamily: f.sansSemiBold },
+                            ]}
+                          >
+                            {downloadPercent}%
+                          </Text>
+                        ) : (
+                          <ActivityIndicator size="small" color={c.accent} />
+                        )
+                      ) : (
+                        <Text
+                          style={[
+                            styles.statusPillText,
+                            { color: c.accent, fontFamily: f.sansSemiBold },
+                          ]}
+                        >
+                          Download
+                        </Text>
+                      )}
+                    </Pressable>
+                  )}
+                </View>
+              );
+            })}
+          </SettingsSection>
+
+          {/* Optional Custom GGUF Import */}
+          <SettingsSection theme={theme} title="CUSTOM GGUF MODEL">
+            <View style={styles.customCard}>
+              <Text style={[styles.rowDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+                Import any compatible HuggingFace `.gguf` file directly to your phone.
+              </Text>
+              <View style={styles.inputRow}>
+                <TextInput
+                  value={customGgufDraft}
+                  onChangeText={setCustomGgufDraft}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  placeholder="https://huggingface.co/.../model.gguf"
+                  placeholderTextColor={c.textMuted}
+                  style={[
+                    styles.input,
+                    { flex: 1, borderColor: c.border, color: c.textPrimary, fontFamily: f.sansRegular },
+                  ]}
+                />
+                <Pressable
+                  disabled={downloadingId !== null}
+                  onPress={async () => {
+                    try {
+                      const valid = validateCustomGgufUrl(customGgufDraft);
+                      setDownloadingId('custom');
+                      setDownloadPercent(0);
+                      setStatusMsg('Downloading custom GGUF model…');
+                      const res = await downloadLabsModel('custom', valid, (pct) => {
+                        setDownloadPercent(pct);
+                        if (pct !== null) {
+                          setStatusMsg(`Downloading custom GGUF model · ${pct}%`);
+                        }
+                      });
+                      setDownloadingId(null);
+                      setDownloadPercent(null);
+                      setTick((t) => t + 1);
+                      setStatusMsg(res.message);
+                      if (res.ok) {
+                        await updateLabs({
+                          enabled: true,
+                          mode: 'on-device-llm',
+                          onDeviceModelId: 'custom',
+                          customGgufUrl: valid,
+                        });
+                      }
+                    } catch (err) {
+                      setDownloadingId(null);
+                      setDownloadPercent(null);
+                      setStatusMsg(err instanceof Error ? err.message : 'Invalid URL');
+                    }
+                  }}
+                  style={[styles.statusPill, { backgroundColor: c.accentSoft }]}
+                >
+                  {downloadingId === 'custom' ? (
+                    <ActivityIndicator size="small" color={c.accent} />
+                  ) : (
+                    <Text
+                      style={[
+                        styles.statusPillText,
+                        { color: c.accent, fontFamily: f.sansSemiBold },
+                      ]}
+                    >
+                      Fetch
+                    </Text>
+                  )}
+                </Pressable>
+              </View>
+            </View>
+          </SettingsSection>
+
+          <Text style={[styles.footnote, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+            {isOnDeviceLlmRuntimeAvailable()
+              ? 'Models download once over Wi-Fi and run 100% offline on your phone.'
+              : 'On-device runtime (llama.rn) runs in the standalone mobile build; falls back to Built-in otherwise.'}
+          </Text>
+        </>
+      )}
+
+      {/* TAB 3: CUSTOM PROVIDERS (Cloud LLM / Local Kev / Cloud Jev) */}
+      {activeTab === 'custom' && (
+        <>
+          <View style={styles.providerPills}>
+            {CUSTOM_PROVIDER_OPTIONS.map((opt) => {
+              const active = activeCustomMode === opt.id;
               return (
                 <Pressable
                   key={opt.id}
-                  onPress={() => {
-                    setStatusMsg(null);
-                    updateLabs({ mode: opt.id });
-                  }}
+                  onPress={() => handleSelectCustomMode(opt.id)}
                   style={[
                     styles.pill,
                     {
@@ -230,7 +519,10 @@ export function AiLabsSettingsSection({
                   <Text
                     style={[
                       styles.pillText,
-                      { color: active ? c.accentText : c.textSecondary },
+                      {
+                        color: active ? c.accentText : c.textSecondary,
+                        fontFamily: active ? f.sansSemiBold : f.sansMedium,
+                      },
                     ]}
                   >
                     {opt.label}
@@ -240,521 +532,491 @@ export function AiLabsSettingsSection({
             })}
           </View>
 
-          {/* MODE 1: Local Kev (POST /v1/systemone, private LAN/loopback only) */}
-          {labs.mode === 'kev-local' && (
-            <View style={[styles.subCard, { backgroundColor: c.surface, borderColor: c.border }]}>
-              <Text style={[styles.subTitle, { color: c.textPrimary }]}>
-                Local Kev Decision Server (Private Network Only)
-              </Text>
-              <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
-                Calls POST /v1/systemone on localhost/LAN only. Public internet URLs are blocked.
-              </Text>
-              <View style={styles.rowGap}>
-                <TextInput
-                  value={kevUrlDraft}
-                  onChangeText={setKevUrlDraft}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  placeholder="http://192.168.1.10:8000"
-                  placeholderTextColor={c.textMuted}
-                  style={[styles.input, { flex: 1, borderColor: c.border, color: c.textPrimary }]}
-                />
-                <Pressable
-                  onPress={async () => {
-                    try {
-                      const safe = assertLocalPrivateEndpoint(kevUrlDraft);
-                      await updateLabs({ kevLocalUrl: safe });
-                      setStatusMsg(`Local Kev endpoint saved (${safe}).`);
-                    } catch (err) {
-                      setStatusMsg(err instanceof Error ? err.message : 'Invalid local URL');
-                    }
-                  }}
-                  style={[styles.miniBtn, { backgroundColor: c.accent }]}
-                >
-                  <Text style={[styles.miniBtnText, { color: c.accentText }]}>Save</Text>
-                </Pressable>
-              </View>
-
-              <View style={styles.rowGap}>
-                <TextInput
-                  value={kevTokenDraft}
-                  onChangeText={setKevTokenDraft}
-                  secureTextEntry
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  placeholder={hasKevToken ? 'Token stored in Keystore ✓' : 'Optional bearer token'}
-                  placeholderTextColor={c.textMuted}
-                  style={[styles.input, { flex: 1, borderColor: c.border, color: c.textPrimary }]}
-                />
-                {hasKevToken ? (
-                  <Pressable
-                    onPress={() =>
-                      handleRemoveSecret(AI_LABS_SECRET_KEYS.kevLocalToken, 'Kev token')
-                    }
-                    style={[styles.miniBtn, { backgroundColor: c.dangerSoft }]}
-                  >
-                    <Text style={[styles.miniBtnText, { color: c.danger }]}>Remove</Text>
-                  </Pressable>
-                ) : (
-                  <Pressable
-                    onPress={() =>
-                      handleSaveSecret(
-                        AI_LABS_SECRET_KEYS.kevLocalToken,
-                        kevTokenDraft,
-                        () => setKevTokenDraft(''),
-                        'Kev token'
-                      )
-                    }
-                    style={[styles.miniBtn, { backgroundColor: c.accentSoft }]}
-                  >
-                    <Text style={[styles.miniBtnText, { color: c.accent }]}>Store</Text>
-                  </Pressable>
-                )}
-              </View>
-            </View>
-          )}
-
-          {/* MODE 2: Cloud Jev (Opt-in HTTPS + Hardware Keystore API key) */}
-          {labs.mode === 'jev-cloud' && (
-            <View style={[styles.subCard, { backgroundColor: c.surface, borderColor: c.border }]}>
-              <Text style={[styles.subTitle, { color: c.textPrimary }]}>
-                Cloud Jev Decision API (Opt-In)
-              </Text>
-              <View style={styles.rowBetween}>
-                <Text style={[styles.bodySmall, { flex: 1, color: labs.allowCloudRequests ? c.success : c.warning, fontWeight: '600' }]}>
-                  {labs.allowCloudRequests
-                    ? 'External lab requests enabled'
-                    : 'External requests blocked (off by default)'}
-                </Text>
-                <Switch
-                  value={Boolean(labs.allowCloudRequests)}
-                  onValueChange={(val) => updateLabs({ allowCloudRequests: val })}
-                />
-              </View>
-              <View style={styles.rowGap}>
-                <TextInput
-                  value={jevUrlDraft}
-                  onChangeText={setJevUrlDraft}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  placeholder="https://api.typesafe.ai"
-                  placeholderTextColor={c.textMuted}
-                  style={[styles.input, { flex: 1.4, borderColor: c.border, color: c.textPrimary }]}
-                />
-                <TextInput
-                  value={jevModelDraft}
-                  onChangeText={setJevModelDraft}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  placeholder="jev-1"
-                  placeholderTextColor={c.textMuted}
-                  style={[styles.input, { flex: 0.7, borderColor: c.border, color: c.textPrimary }]}
-                />
-                <Pressable
-                  onPress={async () => {
-                    await updateLabs({
-                      jevCloudUrl: jevUrlDraft.trim(),
-                      jevModelName: jevModelDraft.trim() || 'jev-1',
-                    });
-                    setStatusMsg('Jev endpoint & model updated.');
-                  }}
-                  style={[styles.miniBtn, { backgroundColor: c.accent }]}
-                >
-                  <Text style={[styles.miniBtnText, { color: c.accentText }]}>Save</Text>
-                </Pressable>
-              </View>
-
-              <View style={styles.rowGap}>
-                <TextInput
-                  value={jevKeyDraft}
-                  onChangeText={setJevKeyDraft}
-                  secureTextEntry
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  placeholder={hasJevKey ? 'API key stored in Keystore ✓' : 'Paste Jev API key'}
-                  placeholderTextColor={c.textMuted}
-                  style={[styles.input, { flex: 1, borderColor: c.border, color: c.textPrimary }]}
-                />
-                {hasJevKey ? (
-                  <Pressable
-                    onPress={() =>
-                      handleRemoveSecret(AI_LABS_SECRET_KEYS.jevCloudApiKey, 'Jev API key')
-                    }
-                    style={[styles.miniBtn, { backgroundColor: c.dangerSoft }]}
-                  >
-                    <Text style={[styles.miniBtnText, { color: c.danger }]}>Remove Key</Text>
-                  </Pressable>
-                ) : (
-                  <Pressable
-                    onPress={() =>
-                      handleSaveSecret(
-                        AI_LABS_SECRET_KEYS.jevCloudApiKey,
-                        jevKeyDraft,
-                        () => setJevKeyDraft(''),
-                        'Jev API key'
-                      )
-                    }
-                    style={[styles.miniBtn, { backgroundColor: c.accentSoft }]}
-                  >
-                    <Text style={[styles.miniBtnText, { color: c.accent }]}>Store Key</Text>
-                  </Pressable>
-                )}
-              </View>
-            </View>
-          )}
-
-          {/* MODE 3: On-Device GGUF Small LLM (100% Free & Offline) */}
-          {labs.mode === 'on-device-llm' && (
-            <View style={[styles.subCard, { backgroundColor: c.surface, borderColor: c.border }]}>
-              <Text style={[styles.subTitle, { color: c.textPrimary }]}>
-                On-Device GGUF Models (100% Offline)
-              </Text>
-              <Text
-                style={[
-                  styles.bodySmall,
-                  {
-                    color: isOnDeviceLlmRuntimeAvailable() ? c.success : c.warning,
-                    fontWeight: '500',
-                  },
-                ]}
-              >
-                {isOnDeviceLlmRuntimeAvailable()
-                  ? 'On-device GGUF engine ready (llama.rn) · runs 100% offline. Large downloads (395–985 MB) — Wi-Fi recommended.'
-                  : 'On-device GGUF engine (llama.rn) is not available in this runtime — models will download only and fall back to built-in rules.'}
-              </Text>
-
-              {ON_DEVICE_LLM_MODELS.map((m) => {
-                const downloaded = isLabsModelDownloaded(m.id);
-                const selected = labs.onDeviceModelId === m.id;
-                const busy = downloadingId === m.id;
-                return (
-                  <View
-                    key={m.id}
+          {activeCustomMode === 'cloud-llm' && (
+            <SettingsSection theme={theme} title="CLOUD LLM (BYOK)">
+              <View style={styles.customCard}>
+                <View style={styles.rowBetween}>
+                  <Text
                     style={[
-                      styles.modelItem,
-                      { borderColor: selected ? c.accent : c.border, backgroundColor: c.bg },
+                      styles.rowDesc,
+                      {
+                        flex: 1,
+                        color: labs.allowCloudRequests ? c.success : c.warning,
+                        fontFamily: f.sansSemiBold,
+                      },
                     ]}
                   >
-                    <Pressable
-                      style={{ flex: 1 }}
-                      onPress={() => updateLabs({ onDeviceModelId: m.id })}
-                    >
-                      <Text style={[styles.subTitle, { color: c.textPrimary }]}>
-                        {m.label} · {m.sizeLabel}
-                      </Text>
-                      <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
-                        {m.description}
-                      </Text>
-                    </Pressable>
-                    {downloaded ? (
-                      <View style={styles.rowGap}>
-                        <Pressable
-                          onPress={() => updateLabs({ onDeviceModelId: m.id })}
-                          style={[
-                            styles.miniBtn,
-                            {
-                              backgroundColor: selected
-                                ? isOnDeviceLlmRuntimeAvailable()
-                                  ? c.successSoft
-                                  : c.warningSoft
-                                : c.surfaceElevated,
-                            },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.miniBtnText,
-                              {
-                                color: selected
-                                  ? isOnDeviceLlmRuntimeAvailable()
-                                    ? c.success
-                                    : c.warning
-                                  : c.textSecondary,
-                              },
-                            ]}
-                          >
-                            {selected
-                              ? isOnDeviceLlmRuntimeAvailable()
-                                ? 'Active ✓'
-                                : 'Saved (No Engine)'
-                              : 'Use'}
-                          </Text>
-                        </Pressable>
-                        <Pressable
-                          onPress={async () => {
-                            await deleteLabsModel(m.id);
-                            setTick((t) => t + 1);
-                            setStatusMsg(`${m.label} deleted from device.`);
-                          }}
-                          hitSlop={6}
-                        >
-                          <Ionicons name="trash-outline" size={16} color={c.danger} />
-                        </Pressable>
-                      </View>
-                    ) : (
-                      <Pressable
-                        disabled={downloadingId !== null}
-                        onPress={async () => {
-                          setDownloadingId(m.id);
-                          setDownloadPercent(0);
-                          setStatusMsg(`Downloading ${m.label} (${m.sizeLabel}) over HTTPS…`);
-                          const res = await downloadLabsModel(m.id, undefined, (pct) => {
-                            setDownloadPercent(pct);
-                            if (pct !== null) {
-                              setStatusMsg(`Downloading ${m.label} (${m.sizeLabel}) · ${pct}%`);
-                            }
-                          });
-                          setDownloadingId(null);
-                          setDownloadPercent(null);
-                          setTick((t) => t + 1);
-                          setStatusMsg(res.message);
-                          if (res.ok) await updateLabs({ onDeviceModelId: m.id });
-                        }}
-                        style={[styles.miniBtn, { backgroundColor: c.accentSoft }]}
-                      >
-                        {busy ? (
-                          downloadPercent !== null ? (
-                            <Text style={[styles.miniBtnText, { color: c.accent }]}>
-                              {downloadPercent}%
-                            </Text>
-                          ) : (
-                            <ActivityIndicator size="small" color={c.accent} />
-                          )
-                        ) : (
-                          <Text style={[styles.miniBtnText, { color: c.accent }]}>Download</Text>
-                        )}
-                      </Pressable>
-                    )}
-                  </View>
-                );
-              })}
-
-              {/* Custom GGUF URL downloader for experimenting with any HuggingFace model */}
-              <View style={[styles.modelItem, { borderColor: c.border, backgroundColor: c.bg }]}>
-                <View style={{ flex: 1, gap: 6 }}>
-                  <Text style={[styles.subTitle, { color: c.textPrimary }]}>
-                    Custom .gguf URL (Experiment)
+                    {labs.allowCloudRequests
+                      ? 'External requests enabled'
+                      : 'External requests blocked (off by default)'}
                   </Text>
-                  <View style={styles.rowGap}>
-                    <TextInput
-                      value={customGgufDraft}
-                      onChangeText={setCustomGgufDraft}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      placeholder="https://huggingface.co/.../model.gguf"
-                      placeholderTextColor={c.textMuted}
-                      style={[
-                        styles.input,
-                        { flex: 1, borderColor: c.border, color: c.textPrimary },
-                      ]}
-                    />
-                    <Pressable
-                      disabled={downloadingId !== null}
-                      onPress={async () => {
-                        try {
-                          const valid = validateCustomGgufUrl(customGgufDraft);
-                          setDownloadingId('custom');
-                          setDownloadPercent(0);
-                          setStatusMsg('Downloading custom GGUF model…');
-                          const res = await downloadLabsModel('custom', valid, (pct) => {
-                            setDownloadPercent(pct);
-                            if (pct !== null) {
-                              setStatusMsg(`Downloading custom GGUF model · ${pct}%`);
-                            }
-                          });
-                          setDownloadingId(null);
-                          setDownloadPercent(null);
-                          setTick((t) => t + 1);
-                          setStatusMsg(res.message);
-                          if (res.ok) {
-                            await updateLabs({
-                              onDeviceModelId: 'custom',
-                              customGgufUrl: valid,
-                            });
-                          }
-                        } catch (err) {
-                          setDownloadingId(null);
-                          setDownloadPercent(null);
-                          setStatusMsg(err instanceof Error ? err.message : 'Invalid URL');
-                        }
-                      }}
-                      style={[styles.miniBtn, { backgroundColor: c.accentSoft }]}
-                    >
-                      {downloadingId === 'custom' ? (
-                        <ActivityIndicator size="small" color={c.accent} />
-                      ) : (
-                        <Text style={[styles.miniBtnText, { color: c.accent }]}>Fetch</Text>
-                      )}
-                    </Pressable>
-                  </View>
+                  <Switch
+                    value={Boolean(labs.allowCloudRequests)}
+                    onValueChange={(val) => updateLabs({ allowCloudRequests: val })}
+                    trackColor={{ false: c.borderStrong, true: c.accent }}
+                  />
                 </View>
-              </View>
-            </View>
-          )}
 
-          {/* MODE 4: Opt-In Cloud LLM (Gemini / OpenAI / OpenRouter) */}
-          {labs.mode === 'cloud-llm' && (
-            <View style={[styles.subCard, { backgroundColor: c.surface, borderColor: c.border }]}>
-              <Text style={[styles.subTitle, { color: c.textPrimary }]}>
-                Cloud LLM Experiment (Opt-In API Key)
-              </Text>
-              <View style={styles.rowBetween}>
-                <Text style={[styles.bodySmall, { flex: 1, color: labs.allowCloudRequests ? c.success : c.warning, fontWeight: '600' }]}>
-                  {labs.allowCloudRequests
-                    ? 'External lab requests enabled'
-                    : 'External requests blocked (off by default)'}
-                </Text>
-                <Switch
-                  value={Boolean(labs.allowCloudRequests)}
-                  onValueChange={(val) => updateLabs({ allowCloudRequests: val })}
-                />
-              </View>
-              <View style={styles.rowWrap}>
-                {(['gemini', 'openai', 'openrouter'] as const).map((vendor) => {
-                  const active = labs.cloudLlmVendor === vendor;
-                  return (
-                    <Pressable
-                      key={vendor}
-                      onPress={() => {
-                        const defModel = VENDOR_DEFAULTS[vendor];
-                        setCloudModelDraft(defModel);
-                        updateLabs({ cloudLlmVendor: vendor, cloudLlmModel: defModel });
-                      }}
-                      style={[
-                        styles.pill,
-                        {
-                          backgroundColor: active ? c.accent : c.bg,
-                          borderColor: active ? c.accent : c.border,
-                        },
-                      ]}
-                    >
-                      <Text
+                <View style={styles.providerPills}>
+                  {(['gemini', 'openai', 'openrouter'] as const).map((vendor) => {
+                    const active = labs.cloudLlmVendor === vendor;
+                    return (
+                      <Pressable
+                        key={vendor}
+                        onPress={() => {
+                          const defModel = VENDOR_DEFAULTS[vendor];
+                          setCloudModelDraft(defModel);
+                          updateLabs({ cloudLlmVendor: vendor, cloudLlmModel: defModel });
+                        }}
                         style={[
-                          styles.pillText,
+                          styles.pill,
                           {
-                            color: active ? c.accentText : c.textSecondary,
-                            textTransform: 'capitalize',
+                            backgroundColor: active ? c.accentSoft : c.bg,
+                            borderColor: active ? c.accent : c.border,
                           },
                         ]}
                       >
-                        {vendor}
+                        <Text
+                          style={[
+                            styles.pillText,
+                            {
+                              color: active ? c.accent : c.textSecondary,
+                              textTransform: 'capitalize',
+                              fontFamily: active ? f.sansSemiBold : f.sansMedium,
+                            },
+                          ]}
+                        >
+                          {vendor}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                <View style={styles.inputRow}>
+                  <TextInput
+                    value={cloudModelDraft}
+                    onChangeText={setCloudModelDraft}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    placeholder="Model ID (e.g. gemini-2.5-flash)"
+                    placeholderTextColor={c.textMuted}
+                    style={[
+                      styles.input,
+                      { flex: 1, borderColor: c.border, color: c.textPrimary, fontFamily: f.sansRegular },
+                    ]}
+                  />
+                  <Pressable
+                    onPress={async () => {
+                      await updateLabs({ cloudLlmModel: cloudModelDraft.trim() });
+                      setStatusMsg(`Cloud model set to ${cloudModelDraft.trim()}.`);
+                    }}
+                    style={[styles.statusPill, { backgroundColor: c.accent }]}
+                  >
+                    <Text
+                      style={[
+                        styles.statusPillText,
+                        { color: c.accentText, fontFamily: f.sansSemiBold },
+                      ]}
+                    >
+                      Save
+                    </Text>
+                  </Pressable>
+                </View>
+
+                <View style={styles.inputRow}>
+                  <TextInput
+                    value={cloudKeyDraft}
+                    onChangeText={setCloudKeyDraft}
+                    secureTextEntry
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    placeholder={hasCloudKey ? 'API key stored in Keystore ✓' : 'Paste provider API key'}
+                    placeholderTextColor={c.textMuted}
+                    style={[
+                      styles.input,
+                      { flex: 1, borderColor: c.border, color: c.textPrimary, fontFamily: f.sansRegular },
+                    ]}
+                  />
+                  {hasCloudKey ? (
+                    <Pressable
+                      onPress={() =>
+                        handleRemoveSecret(AI_LABS_SECRET_KEYS.cloudLlmApiKey, 'Cloud API key')
+                      }
+                      style={[styles.statusPill, { backgroundColor: c.dangerSoft }]}
+                    >
+                      <Text
+                        style={[
+                          styles.statusPillText,
+                          { color: c.danger, fontFamily: f.sansSemiBold },
+                        ]}
+                      >
+                        Remove
                       </Text>
                     </Pressable>
-                  );
-                })}
+                  ) : (
+                    <Pressable
+                      onPress={() =>
+                        handleSaveSecret(
+                          AI_LABS_SECRET_KEYS.cloudLlmApiKey,
+                          cloudKeyDraft,
+                          () => setCloudKeyDraft(''),
+                          'Cloud API key'
+                        )
+                      }
+                      style={[styles.statusPill, { backgroundColor: c.accentSoft }]}
+                    >
+                      <Text
+                        style={[
+                          styles.statusPillText,
+                          { color: c.accent, fontFamily: f.sansSemiBold },
+                        ]}
+                      >
+                        Store
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
               </View>
-
-              <View style={styles.rowGap}>
-                <TextInput
-                  value={cloudModelDraft}
-                  onChangeText={setCloudModelDraft}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  placeholder="Model ID (e.g. gemini-2.5-flash)"
-                  placeholderTextColor={c.textMuted}
-                  style={[styles.input, { flex: 1, borderColor: c.border, color: c.textPrimary }]}
-                />
-                <Pressable
-                  onPress={async () => {
-                    await updateLabs({ cloudLlmModel: cloudModelDraft.trim() });
-                    setStatusMsg(`Cloud model set to ${cloudModelDraft.trim()}.`);
-                  }}
-                  style={[styles.miniBtn, { backgroundColor: c.accent }]}
-                >
-                  <Text style={[styles.miniBtnText, { color: c.accentText }]}>Save</Text>
-                </Pressable>
-              </View>
-
-              <View style={styles.rowGap}>
-                <TextInput
-                  value={cloudKeyDraft}
-                  onChangeText={setCloudKeyDraft}
-                  secureTextEntry
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  placeholder={hasCloudKey ? 'API key stored in Keystore ✓' : 'Paste provider API key'}
-                  placeholderTextColor={c.textMuted}
-                  style={[styles.input, { flex: 1, borderColor: c.border, color: c.textPrimary }]}
-                />
-                {hasCloudKey ? (
-                  <Pressable
-                    onPress={() =>
-                      handleRemoveSecret(AI_LABS_SECRET_KEYS.cloudLlmApiKey, 'Cloud API key')
-                    }
-                    style={[styles.miniBtn, { backgroundColor: c.dangerSoft }]}
-                  >
-                    <Text style={[styles.miniBtnText, { color: c.danger }]}>Remove Key</Text>
-                  </Pressable>
-                ) : (
-                  <Pressable
-                    onPress={() =>
-                      handleSaveSecret(
-                        AI_LABS_SECRET_KEYS.cloudLlmApiKey,
-                        cloudKeyDraft,
-                        () => setCloudKeyDraft(''),
-                        'Cloud API key'
-                      )
-                    }
-                    style={[styles.miniBtn, { backgroundColor: c.accentSoft }]}
-                  >
-                    <Text style={[styles.miniBtnText, { color: c.accent }]}>Store Key</Text>
-                  </Pressable>
-                )}
-              </View>
-            </View>
+            </SettingsSection>
           )}
 
-          {statusMsg && (
-            <Text style={[styles.bodySmall, { color: c.accent, fontWeight: '600' }]}>
-              {statusMsg}
-            </Text>
+          {activeCustomMode === 'kev-local' && (
+            <SettingsSection theme={theme} title="LOCAL KEV (LAN / LOOPBACK)">
+              <View style={styles.customCard}>
+                <Text style={[styles.rowDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+                  Calls POST /v1/systemone on localhost or private LAN only. Public URLs are blocked.
+                </Text>
+                <View style={styles.inputRow}>
+                  <TextInput
+                    value={kevUrlDraft}
+                    onChangeText={setKevUrlDraft}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    placeholder="http://192.168.1.10:8000"
+                    placeholderTextColor={c.textMuted}
+                    style={[
+                      styles.input,
+                      { flex: 1, borderColor: c.border, color: c.textPrimary, fontFamily: f.sansRegular },
+                    ]}
+                  />
+                  <Pressable
+                    onPress={async () => {
+                      try {
+                        const safe = assertLocalPrivateEndpoint(kevUrlDraft);
+                        await updateLabs({ kevLocalUrl: safe });
+                        setStatusMsg(`Local Kev endpoint saved (${safe}).`);
+                      } catch (err) {
+                        setStatusMsg(err instanceof Error ? err.message : 'Invalid local URL');
+                      }
+                    }}
+                    style={[styles.statusPill, { backgroundColor: c.accent }]}
+                  >
+                    <Text
+                      style={[
+                        styles.statusPillText,
+                        { color: c.accentText, fontFamily: f.sansSemiBold },
+                      ]}
+                    >
+                      Save
+                    </Text>
+                  </Pressable>
+                </View>
+
+                <View style={styles.inputRow}>
+                  <TextInput
+                    value={kevTokenDraft}
+                    onChangeText={setKevTokenDraft}
+                    secureTextEntry
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    placeholder={hasKevToken ? 'Token stored in Keystore ✓' : 'Optional bearer token'}
+                    placeholderTextColor={c.textMuted}
+                    style={[
+                      styles.input,
+                      { flex: 1, borderColor: c.border, color: c.textPrimary, fontFamily: f.sansRegular },
+                    ]}
+                  />
+                  {hasKevToken ? (
+                    <Pressable
+                      onPress={() =>
+                        handleRemoveSecret(AI_LABS_SECRET_KEYS.kevLocalToken, 'Kev token')
+                      }
+                      style={[styles.statusPill, { backgroundColor: c.dangerSoft }]}
+                    >
+                      <Text
+                        style={[
+                          styles.statusPillText,
+                          { color: c.danger, fontFamily: f.sansSemiBold },
+                        ]}
+                      >
+                        Remove
+                      </Text>
+                    </Pressable>
+                  ) : (
+                    <Pressable
+                      onPress={() =>
+                        handleSaveSecret(
+                          AI_LABS_SECRET_KEYS.kevLocalToken,
+                          kevTokenDraft,
+                          () => setKevTokenDraft(''),
+                          'Kev token'
+                        )
+                      }
+                      style={[styles.statusPill, { backgroundColor: c.accentSoft }]}
+                    >
+                      <Text
+                        style={[
+                          styles.statusPillText,
+                          { color: c.accent, fontFamily: f.sansSemiBold },
+                        ]}
+                      >
+                        Store
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+              </View>
+            </SettingsSection>
           )}
 
-          {/* Zero-Trace Wipe Button */}
-          <Pressable
-            onPress={handleEraseAllLabs}
-            style={[
-              styles.wipeBtn,
-              { backgroundColor: c.dangerSoft, borderColor: c.danger },
-            ]}
-          >
-            <Ionicons name="shield-outline" size={14} color={c.danger} />
-            <Text style={[styles.miniBtnText, { color: c.danger }]}>
-              Erase All Labs Keys & Downloaded Models (Zero Trace)
-            </Text>
-          </Pressable>
-        </View>
+          {activeCustomMode === 'jev-cloud' && (
+            <SettingsSection theme={theme} title="CLOUD JEV (OPT-IN)">
+              <View style={styles.customCard}>
+                <View style={styles.rowBetween}>
+                  <Text
+                    style={[
+                      styles.rowDesc,
+                      {
+                        flex: 1,
+                        color: labs.allowCloudRequests ? c.success : c.warning,
+                        fontFamily: f.sansSemiBold,
+                      },
+                    ]}
+                  >
+                    {labs.allowCloudRequests
+                      ? 'External requests enabled'
+                      : 'External requests blocked (off by default)'}
+                  </Text>
+                  <Switch
+                    value={Boolean(labs.allowCloudRequests)}
+                    onValueChange={(val) => updateLabs({ allowCloudRequests: val })}
+                    trackColor={{ false: c.borderStrong, true: c.accent }}
+                  />
+                </View>
+
+                <View style={styles.inputRow}>
+                  <TextInput
+                    value={jevUrlDraft}
+                    onChangeText={setJevUrlDraft}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    placeholder="https://api.typesafe.ai"
+                    placeholderTextColor={c.textMuted}
+                    style={[
+                      styles.input,
+                      { flex: 1.4, borderColor: c.border, color: c.textPrimary, fontFamily: f.sansRegular },
+                    ]}
+                  />
+                  <TextInput
+                    value={jevModelDraft}
+                    onChangeText={setJevModelDraft}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    placeholder="jev-1"
+                    placeholderTextColor={c.textMuted}
+                    style={[
+                      styles.input,
+                      { flex: 0.7, borderColor: c.border, color: c.textPrimary, fontFamily: f.sansRegular },
+                    ]}
+                  />
+                  <Pressable
+                    onPress={async () => {
+                      await updateLabs({
+                        jevCloudUrl: jevUrlDraft.trim(),
+                        jevModelName: jevModelDraft.trim() || 'jev-1',
+                      });
+                      setStatusMsg('Jev endpoint & model updated.');
+                    }}
+                    style={[styles.statusPill, { backgroundColor: c.accent }]}
+                  >
+                    <Text
+                      style={[
+                        styles.statusPillText,
+                        { color: c.accentText, fontFamily: f.sansSemiBold },
+                      ]}
+                    >
+                      Save
+                    </Text>
+                  </Pressable>
+                </View>
+
+                <View style={styles.inputRow}>
+                  <TextInput
+                    value={jevKeyDraft}
+                    onChangeText={setJevKeyDraft}
+                    secureTextEntry
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    placeholder={hasJevKey ? 'API key stored in Keystore ✓' : 'Paste Jev API key'}
+                    placeholderTextColor={c.textMuted}
+                    style={[
+                      styles.input,
+                      { flex: 1, borderColor: c.border, color: c.textPrimary, fontFamily: f.sansRegular },
+                    ]}
+                  />
+                  {hasJevKey ? (
+                    <Pressable
+                      onPress={() =>
+                        handleRemoveSecret(AI_LABS_SECRET_KEYS.jevCloudApiKey, 'Jev API key')
+                      }
+                      style={[styles.statusPill, { backgroundColor: c.dangerSoft }]}
+                    >
+                      <Text
+                        style={[
+                          styles.statusPillText,
+                          { color: c.danger, fontFamily: f.sansSemiBold },
+                        ]}
+                      >
+                        Remove
+                      </Text>
+                    </Pressable>
+                  ) : (
+                    <Pressable
+                      onPress={() =>
+                        handleSaveSecret(
+                          AI_LABS_SECRET_KEYS.jevCloudApiKey,
+                          jevKeyDraft,
+                          () => setJevKeyDraft(''),
+                          'Jev API key'
+                        )
+                      }
+                      style={[styles.statusPill, { backgroundColor: c.accentSoft }]}
+                    >
+                      <Text
+                        style={[
+                          styles.statusPillText,
+                          { color: c.accent, fontFamily: f.sansSemiBold },
+                        ]}
+                      >
+                        Store
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+              </View>
+            </SettingsSection>
+          )}
+
+          <Text style={[styles.footnote, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+            API keys are stored only in hardware Keystore and never included in backups.
+          </Text>
+        </>
       )}
-        </View>
+
+      {statusMsg && (
+        <Text style={[styles.statusBanner, { color: c.accent, fontFamily: f.sansMedium }]}>
+          {statusMsg}
+        </Text>
+      )}
+
+      {hasStoredArtifacts && (
+        <Pressable
+          onPress={handleEraseAll}
+          style={[
+            styles.wipeBtn,
+            { backgroundColor: c.dangerSoft, borderColor: c.danger },
+          ]}
+        >
+          <Ionicons name="trash-outline" size={14} color={c.danger} />
+          <Text style={[styles.statusPillText, { color: c.danger, fontFamily: f.sansSemiBold }]}>
+            Clear Downloaded Models & Keys
+          </Text>
+        </Pressable>
       )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  card: {
-    padding: 14,
-    borderRadius: 14,
-    borderWidth: 1,
+  container: {
+    gap: 18,
+  },
+  builtinCard: {
+    padding: 16,
+    gap: 8,
+  },
+  builtinHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  modelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 10,
+    paddingVertical: 15,
+    paddingHorizontal: 16,
   },
-  subCard: {
-    padding: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    gap: 10,
+  modelLeft: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
   },
-  cardTitle: {
-    fontSize: 14,
-    fontWeight: '600',
+  radioCircle: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
   },
-  subTitle: {
-    fontSize: 13,
-    fontWeight: '600',
+  modelMeta: {
+    flex: 1,
+    minWidth: 0,
+    gap: 4,
   },
-  bodySmall: {
-    fontSize: 12,
+  modelTitleWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+  },
+  rowTitle: {
+    fontSize: 15,
+    lineHeight: 20,
+  },
+  rowDesc: {
+    fontSize: 12.5,
     lineHeight: 18,
+  },
+  sizePill: {
+    paddingVertical: 2,
+    paddingHorizontal: 7,
+    borderRadius: 999,
+  },
+  sizePillText: {
+    fontSize: 11,
+  },
+  modelActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  statusPill: {
+    paddingVertical: 7,
+    paddingHorizontal: 13,
+    borderRadius: 999,
+  },
+  statusPillText: {
+    fontSize: 12.5,
+  },
+  customCard: {
+    padding: 16,
+    gap: 12,
   },
   rowBetween: {
     flexDirection: 'row',
@@ -762,57 +1024,47 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 10,
   },
-  rowGap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  rowWrap: {
+  providerPills: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 6,
+    gap: 8,
   },
   pill: {
-    paddingVertical: 6,
-    paddingHorizontal: 11,
+    paddingVertical: 7,
+    paddingHorizontal: 13,
     borderRadius: 999,
     borderWidth: 1,
   },
   pillText: {
-    fontSize: 12,
-    fontWeight: '600',
+    fontSize: 12.5,
+  },
+  inputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   input: {
     borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    fontSize: 12,
-  },
-  miniBtn: {
-    paddingVertical: 7,
+    borderRadius: 12,
     paddingHorizontal: 11,
-    borderRadius: 999,
+    paddingVertical: 8,
+    fontSize: 13,
   },
-  miniBtnText: {
-    fontSize: 12,
-    fontWeight: '600',
+  statusBanner: {
+    fontSize: 13,
+    paddingHorizontal: 4,
   },
-  modelItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    borderWidth: 1,
-    borderRadius: 10,
-    padding: 10,
+  footnote: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    paddingHorizontal: 4,
   },
   wipeBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    paddingVertical: 9,
-    paddingHorizontal: 12,
+    paddingVertical: 11,
     borderRadius: 999,
     borderWidth: 1,
   },

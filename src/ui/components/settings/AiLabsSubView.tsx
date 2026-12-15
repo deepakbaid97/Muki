@@ -24,8 +24,8 @@ export function AiLabsSubView({
     <View style={styles.container}>
       <SettingsSubHeader
         theme={theme}
-        title="Experimental AI Labs"
-        subtitle="Optional developer sandbox — isolated from core Muki."
+        title="AI Understanding"
+        subtitle="Choose how Muki organizes your thoughts."
         onBack={onBack}
       />
 

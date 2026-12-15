@@ -22,7 +22,7 @@ import {
 import { APP_VERSION, PRIVACY_POLICY_URL, SUPPORT_URL } from '../../../core/domain/app-meta';
 import { PrivacySettings } from '../../../core/domain/types';
 import { MukiService } from '../../../core/usecases/muki-service';
-import { eraseAllAiLabsTraces } from '../../../features/ai-labs';
+import { ON_DEVICE_LLM_MODELS, eraseAllAiLabsTraces } from '../../../features/ai-labs';
 import { MukiTheme } from '../../theme/tokens';
 import { SegmentedPill, SettingsRow, SettingsSection } from './SettingsPrimitives';
 
@@ -34,11 +34,11 @@ const THEME_OPTIONS = [
   { id: 'dark' as const, label: 'Dark' },
 ];
 
-const AI_LABS_MODE_LABELS: Record<string, string> = {
-  off: 'Off',
+const AI_ENGINE_MODE_LABELS: Record<string, string> = {
+  off: 'Built-in',
   'kev-local': 'Local Kev',
   'jev-cloud': 'Cloud Jev',
-  'on-device-llm': 'On-Device LLM',
+  'on-device-llm': 'On-Device AI',
   'cloud-llm': 'Cloud LLM',
 };
 
@@ -210,9 +210,16 @@ export function SettingsOverviewView({
         'On')
       : 'Off';
 
-  const labsValue = privacySettings.aiLabs?.enabled
-    ? (AI_LABS_MODE_LABELS[privacySettings.aiLabs.mode] ?? 'Active')
-    : 'Off';
+  const aiUnderstandingValue = (() => {
+    const labs = privacySettings.aiLabs;
+    if (!labs?.enabled || labs.mode === 'off') return 'Built-in';
+    if (labs.mode === 'on-device-llm') {
+      if (labs.onDeviceModelId === 'custom') return 'Custom GGUF';
+      const spec = ON_DEVICE_LLM_MODELS.find((m) => m.id === labs.onDeviceModelId);
+      return spec ? spec.label.replace(/\s*\([^)]*\)$/, '') : 'On-Device AI';
+    }
+    return AI_ENGINE_MODE_LABELS[labs.mode] ?? 'Custom';
+  })();
 
   const badgeSubtitle = overlayState.recording
     ? 'Recording now'
@@ -346,9 +353,9 @@ export function SettingsOverviewView({
         />
         <SettingsRow
           theme={theme}
-          icon="flask-outline"
-          label="Experimental AI Labs"
-          value={labsValue}
+          icon="hardware-chip-outline"
+          label="AI Understanding"
+          value={aiUnderstandingValue}
           chevron="forward"
           onPress={() => onNavigate('labs')}
         />

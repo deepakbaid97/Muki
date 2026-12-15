@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Switch, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { getDeviceCapabilities } from '../../../adapters/native/device-capabilities';
 import {
   downloadEmbeddingModel,
   isEmbeddingModelDownloaded,
@@ -12,6 +13,13 @@ import {
   isWhisperNativeAvailable,
 } from '../../../adapters/native/whisper-on-device';
 import { PrivacySettings } from '../../../core/domain/types';
+import { recommendLocalModels } from '../../../core/engines/model-recommender';
+import {
+  DEFAULT_AI_LABS_CONFIG,
+  downloadLabsModel,
+  isLabsModelDownloaded,
+  isOnDeviceLlmRuntimeAvailable,
+} from '../../../features/ai-labs';
 import { CARD_SHADOW, MukiTheme } from '../../theme/tokens';
 import { onboardingStyles as shared } from './onboardingStyles';
 
@@ -30,12 +38,17 @@ export function OfflineEngineStep({
   onBackfillSemanticIndex,
   showToast,
 }: OfflineEngineStepProps) {
+  const recommendation = useMemo(() => recommendLocalModels(getDeviceCapabilities()), []);
+
   const [whisperDownloading, setWhisperDownloading] = useState(false);
   const [whisperPct, setWhisperPct] = useState<number | null>(null);
   const [whisperNote, setWhisperNote] = useState<string | null>(null);
   const [embDownloading, setEmbDownloading] = useState(false);
   const [embPct, setEmbPct] = useState<number | null>(null);
   const [embNote, setEmbNote] = useState<string | null>(null);
+  const [llmDownloading, setLlmDownloading] = useState(false);
+  const [llmPct, setLlmPct] = useState<number | null>(null);
+  const [llmNote, setLlmNote] = useState<string | null>(null);
   const [, setModelTick] = useState(0);
 
   const handleToggleWhisper = async (enable: boolean) => {
@@ -53,6 +66,11 @@ export function OfflineEngineStep({
     if (isWhisperModelDownloaded('base')) {
       await onUpdateSettings({ voiceEngine: 'whisper-on-device', whisperModelId: 'base' });
       setWhisperNote('Whisper Base ready offline');
+      return;
+    }
+
+    if (!recommendation.canDownloadWhisper) {
+      showToast('Not enough free storage right now for Whisper (~142 MB)');
       return;
     }
 
@@ -96,6 +114,11 @@ export function OfflineEngineStep({
       return;
     }
 
+    if (!recommendation.canDownloadSemanticSearch) {
+      showToast('Not enough free storage right now for Smart Search (~67 MB)');
+      return;
+    }
+
     if (embDownloading) return;
     setEmbDownloading(true);
     setEmbPct(0);
@@ -118,12 +141,78 @@ export function OfflineEngineStep({
     }
   };
 
+  const handleToggleLocalLlm = async (enable: boolean) => {
+    const modelId = recommendation.recommendedLlmId;
+    if (!modelId) return;
+
+    const currentLabs = {
+      ...DEFAULT_AI_LABS_CONFIG,
+      ...(privacySettings.aiLabs ?? {}),
+    };
+
+    if (!enable) {
+      await onUpdateSettings({
+        aiLabs: { ...currentLabs, enabled: false, mode: 'off' },
+      });
+      setLlmNote(null);
+      return;
+    }
+
+    if (!isOnDeviceLlmRuntimeAvailable()) {
+      showToast('Local AI Understanding is available in the standalone mobile app');
+      return;
+    }
+
+    if (isLabsModelDownloaded(modelId)) {
+      await onUpdateSettings({
+        aiLabs: {
+          ...currentLabs,
+          enabled: true,
+          mode: 'on-device-llm',
+          onDeviceModelId: modelId,
+        },
+      });
+      setLlmNote(`${recommendation.llmLabel} ready offline`);
+      return;
+    }
+
+    if (llmDownloading) return;
+    setLlmDownloading(true);
+    setLlmPct(0);
+    setLlmNote(`Downloading ${recommendation.llmLabel} (${recommendation.llmSizeLabel})…`);
+    const res = await downloadLabsModel(modelId, undefined, (pct) => {
+      setLlmPct(pct);
+      if (pct !== null) {
+        setLlmNote(`Downloading ${recommendation.llmLabel} · ${pct}%`);
+      }
+    });
+    setLlmDownloading(false);
+    setLlmPct(null);
+    setModelTick((t) => t + 1);
+    if (res.ok) {
+      await onUpdateSettings({
+        aiLabs: {
+          ...currentLabs,
+          enabled: true,
+          mode: 'on-device-llm',
+          onDeviceModelId: modelId,
+        },
+      });
+      setLlmNote(`${recommendation.llmLabel} downloaded & active`);
+    } else {
+      setLlmNote(res.message);
+    }
+  };
+
   const c = theme.colors;
   const f = theme.fonts;
   const whisperActive =
     whisperDownloading || privacySettings.voiceEngine === 'whisper-on-device';
   const semanticActive =
     embDownloading || privacySettings.semanticSearchModelId !== 'off';
+  const llmActive =
+    llmDownloading ||
+    Boolean(privacySettings.aiLabs?.enabled && privacySettings.aiLabs.mode === 'on-device-llm');
 
   return (
     <View style={shared.leftStage}>
@@ -274,6 +363,107 @@ export function OfflineEngineStep({
           </Text>
         )}
       </View>
+
+      {/* Upgrade 3: Dynamic On-Device LLM (sized automatically to phone RAM & free storage) */}
+      {recommendation.recommendedLlmId ? (
+        <View
+          style={[
+            styles.upgradeCard,
+            CARD_SHADOW,
+            { backgroundColor: c.surface, borderColor: c.border },
+          ]}
+        >
+          <View style={styles.upgradeTop}>
+            <View style={{ flex: 1, gap: 4 }}>
+              <View style={shared.cardHeaderInline}>
+                <Text
+                  style={[shared.rowTitle, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}
+                >
+                  Local AI Understanding
+                </Text>
+                {recommendation.llmSizeLabel && (
+                  <View style={[shared.microBadge, { backgroundColor: c.surfaceElevated }]}>
+                    <Text
+                      style={[
+                        shared.microBadgeText,
+                        { color: c.textSecondary, fontFamily: f.sansMedium },
+                      ]}
+                    >
+                      {recommendation.llmSizeLabel}
+                    </Text>
+                  </View>
+                )}
+                {recommendation.badgeLabel && (
+                  <View style={[shared.microBadge, { backgroundColor: c.accentSoft }]}>
+                    <Text
+                      style={[
+                        shared.microBadgeText,
+                        { color: c.accent, fontFamily: f.sansSemiBold },
+                      ]}
+                    >
+                      {recommendation.badgeLabel}
+                    </Text>
+                  </View>
+                )}
+              </View>
+              <Text
+                style={[shared.bodyDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}
+              >
+                {recommendation.reason}
+              </Text>
+            </View>
+            {llmDownloading ? (
+              <View style={styles.downloadBadge}>
+                <ActivityIndicator size="small" color={c.accent} />
+                {llmPct !== null && (
+                  <Text
+                    style={[styles.downloadPct, { color: c.accent, fontFamily: f.sansSemiBold }]}
+                  >
+                    {llmPct}%
+                  </Text>
+                )}
+              </View>
+            ) : (
+              <Switch
+                value={llmActive}
+                onValueChange={handleToggleLocalLlm}
+                trackColor={{ false: c.borderStrong, true: c.accent }}
+              />
+            )}
+          </View>
+          {llmNote && (
+            <Text style={[styles.downloadNote, { color: c.accent, fontFamily: f.sansMedium }]}>
+              {llmNote}
+            </Text>
+          )}
+        </View>
+      ) : (
+        <View
+          style={[
+            styles.upgradeCard,
+            { backgroundColor: c.surfaceElevated, borderColor: c.border },
+          ]}
+        >
+          <View style={shared.cardHeaderInline}>
+            <Text style={[shared.rowTitle, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
+              Local AI Understanding
+            </Text>
+            <View style={[shared.microBadge, { backgroundColor: c.surface }]}>
+              <Text
+                style={[
+                  shared.microBadgeText,
+                  { color: c.textSecondary, fontFamily: f.sansMedium },
+                ]}
+              >
+                Built-in recommended
+              </Text>
+            </View>
+          </View>
+          <Text style={[shared.bodyDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+            {recommendation.reason}
+          </Text>
+        </View>
+      )}
 
       <Text
         style={[styles.upgradeFootnote, { color: c.textSecondary, fontFamily: f.sansRegular }]}
