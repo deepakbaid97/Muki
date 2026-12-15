@@ -28,7 +28,7 @@ import {
   TaskItem,
   WeeklyOverview,
 } from '../../core/domain/types';
-import { MukiService, VoiceCaptureInput } from '../../core/usecases/muki-service';
+import { CaptureOutcome, MukiService, VoiceCaptureInput } from '../../core/usecases/muki-service';
 import { DARK_THEME, LIGHT_THEME, MukiTheme } from '../theme/tokens';
 
 export type ActiveTab = 'now' | 'vault' | 'week';
@@ -71,6 +71,10 @@ interface MukiContextValue {
   readonly sendAssistantQuestion: (question: string) => Promise<AssistantMessage | null>;
   readonly clearAssistantHistory: () => void;
   readonly captureVoiceInBackground: (input: VoiceCaptureInput) => Promise<void>;
+  readonly regenerateMemoryInBackground: (
+    memoryId: string,
+    options?: { readonly retranscribe?: boolean }
+  ) => Promise<CaptureOutcome>;
   readonly overlayState: FloatingOverlayState;
   readonly refreshOverlayState: () => Promise<FloatingOverlayState>;
   readonly refreshAll: () => Promise<void>;
@@ -294,6 +298,43 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
     [service, refreshAll, showToast]
   );
 
+  const regenerateMemoryInBackground = useCallback(
+    async (
+      memoryId: string,
+      options?: { readonly retranscribe?: boolean }
+    ): Promise<CaptureOutcome> => {
+      const job = backgroundQueueRef.current
+        .catch(() => {})
+        .then(async () => {
+          try {
+            const outcome = await service.regenerateMemory(memoryId, options);
+            await refreshAll();
+            if (Platform.OS !== 'web') {
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+            }
+            const catLabel =
+              outcome.memory.category.charAt(0).toUpperCase() +
+              outcome.memory.category.slice(1);
+            showToast(`Regenerated · ${catLabel}`);
+            return outcome;
+          } catch (err) {
+            await refreshAll().catch(() => {});
+            const message =
+              err instanceof Error ? err.message : 'Could not regenerate note right now.';
+            showToast(message);
+            throw err;
+          }
+        });
+
+      backgroundQueueRef.current = job.then(
+        () => undefined,
+        () => undefined
+      );
+      return job;
+    },
+    [service, refreshAll, showToast]
+  );
+
   const refreshOverlayState = useCallback(async (): Promise<FloatingOverlayState> => {
     const next = await getFloatingOverlayState();
     setOverlayState(next);
@@ -423,6 +464,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       sendAssistantQuestion,
       clearAssistantHistory,
       captureVoiceInBackground,
+      regenerateMemoryInBackground,
       overlayState,
       refreshOverlayState,
       refreshAll,
@@ -457,6 +499,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       sendAssistantQuestion,
       clearAssistantHistory,
       captureVoiceInBackground,
+      regenerateMemoryInBackground,
       overlayState,
       refreshOverlayState,
       refreshAll,

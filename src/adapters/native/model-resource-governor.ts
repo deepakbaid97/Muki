@@ -19,6 +19,7 @@ export class ModelResourceGovernor implements NativeModelLeaseManager {
   private activeSlot: NativeModelSlot | null = null;
   private activeReleaser: (() => Promise<void>) | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private busyDepth = 0;
   private transitionQueue: Promise<void> = Promise.resolve();
 
   constructor(options?: GovernorOptions) {
@@ -27,6 +28,10 @@ export class ModelResourceGovernor implements NativeModelLeaseManager {
 
   getActiveSlot(): NativeModelSlot | null {
     return this.activeSlot;
+  }
+
+  isBusy(): boolean {
+    return this.busyDepth > 0;
   }
 
   private clearIdleTimer(): void {
@@ -38,9 +43,9 @@ export class ModelResourceGovernor implements NativeModelLeaseManager {
 
   private armIdleTimer(slot: NativeModelSlot): void {
     this.clearIdleTimer();
-    if (this.idleTimeoutMs <= 0) return;
+    if (this.idleTimeoutMs <= 0 || this.busyDepth > 0) return;
     this.idleTimer = setTimeout(() => {
-      if (this.activeSlot === slot) {
+      if (this.activeSlot === slot && this.busyDepth === 0) {
         this.releaseSlot(slot).catch(() => {});
       }
     }, this.idleTimeoutMs);
@@ -53,6 +58,7 @@ export class ModelResourceGovernor implements NativeModelLeaseManager {
         const prevReleaser = this.activeReleaser;
         this.activeSlot = null;
         this.activeReleaser = null;
+        this.busyDepth = 0;
         try {
           await prevReleaser();
         } catch {
@@ -69,6 +75,20 @@ export class ModelResourceGovernor implements NativeModelLeaseManager {
     return next;
   }
 
+  beginBusy(slot: NativeModelSlot): void {
+    if (this.activeSlot !== slot) return;
+    this.busyDepth += 1;
+    this.clearIdleTimer();
+  }
+
+  endBusy(slot: NativeModelSlot): void {
+    if (this.activeSlot !== slot) return;
+    this.busyDepth = Math.max(0, this.busyDepth - 1);
+    if (this.busyDepth === 0) {
+      this.armIdleTimer(slot);
+    }
+  }
+
   touch(slot: NativeModelSlot): void {
     if (this.activeSlot === slot) {
       this.armIdleTimer(slot);
@@ -82,6 +102,7 @@ export class ModelResourceGovernor implements NativeModelLeaseManager {
       const releaser = this.activeReleaser;
       this.activeSlot = null;
       this.activeReleaser = null;
+      this.busyDepth = 0;
       if (releaser) {
         try {
           await releaser();
@@ -102,6 +123,7 @@ export class ModelResourceGovernor implements NativeModelLeaseManager {
       const releaser = this.activeReleaser;
       this.activeSlot = null;
       this.activeReleaser = null;
+      this.busyDepth = 0;
       if (releaser) {
         try {
           await releaser();

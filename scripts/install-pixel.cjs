@@ -1,9 +1,23 @@
-const { execFileSync, spawn } = require('node:child_process');
+const { execFileSync, spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
 const env = { ...process.env };
 const projectRoot = path.resolve(__dirname, '..');
+
+const cliArgs = process.argv.slice(2);
+const skipVerify = cliArgs.includes('--skip-verify');
+const expoArgs = cliArgs.filter((arg) => arg !== '--skip-verify');
+
+if (!skipVerify) {
+  const verifyRes = spawnSync(process.execPath, [path.join(__dirname, 'verify.cjs')], {
+    cwd: projectRoot,
+    stdio: 'inherit',
+  });
+  if (verifyRes.status !== 0) {
+    process.exit(verifyRes.status ?? 1);
+  }
+}
 
 function ensureSpaceFreeSdkPath(rawSdk) {
   if (process.platform !== 'win32' || !rawSdk || !rawSdk.includes(' ')) {
@@ -66,7 +80,7 @@ const child = spawn(
     '--variant',
     'release',
     '--device',
-    ...process.argv.slice(2),
+    ...expoArgs,
   ],
   {
     stdio: 'inherit',

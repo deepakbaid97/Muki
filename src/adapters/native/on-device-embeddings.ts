@@ -323,8 +323,11 @@ export class LlamaRnEmbeddingProvider implements EmbeddingProvider {
     const spec = getEmbeddingModelSpec(modelId);
     const governor = this.options.governor ?? nativeModelGovernor;
 
+    let busyAcquired = false;
     try {
       await governor.acquire('embedding', () => this.release());
+      governor.beginBusy?.('embedding');
+      busyAcquired = true;
 
       if (!this.ctx || this.loadedModelId !== modelId) {
         await this.release();
@@ -337,9 +340,7 @@ export class LlamaRnEmbeddingProvider implements EmbeddingProvider {
         this.loadedModelId = modelId;
       }
 
-      governor.touch('embedding');
       const res = await this.ctx.embedding(formattedText);
-      governor.touch('embedding');
 
       if (!res?.embedding || res.embedding.length === 0) {
         this.lastError = 'Embedding model returned an empty vector.';
@@ -351,6 +352,10 @@ export class LlamaRnEmbeddingProvider implements EmbeddingProvider {
       this.lastError = err instanceof Error ? err.message : 'Failed to compute on-device embedding.';
       await this.release();
       return null;
+    } finally {
+      if (busyAcquired) {
+        governor.endBusy?.('embedding');
+      }
     }
   }
 }

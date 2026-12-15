@@ -40,6 +40,7 @@ export function MemoryDetailModal() {
     memories,
     tasks,
     theme,
+    regenerateMemoryInBackground,
     refreshAll,
     showToast,
   } = useMuki();
@@ -54,6 +55,7 @@ export function MemoryDetailModal() {
   const [retryTranscript, setRetryTranscript] = useState('');
   const [isPlaying, setIsPlaying] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [regenerating, setRegenerating] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [categoryPickerOpen, setCategoryPickerOpen] = useState(false);
   const [inlineNotice, setInlineNotice] = useState<{
@@ -133,6 +135,18 @@ export function MemoryDetailModal() {
     titleDraft.trim() !== memory.title ||
     contentDraft.trim() !== memory.content ||
     categoryDraft !== memory.category;
+
+  const canRetranscribeAudio = Boolean(
+    memory.modality === 'voice' &&
+      audio &&
+      audio.deletedAt === null &&
+      audio.uri &&
+      !audio.uri.startsWith('local://')
+  );
+  const isProcessingNow =
+    regenerating ||
+    memory.processingStatus === 'transcribing' ||
+    memory.processingStatus === 'extracting';
 
   const linkedTasks: TaskItem[] = tasks.filter(
     (t) => t.sourceMemoryId === memory.id && t.status !== 'cancelled'
@@ -218,6 +232,43 @@ export function MemoryDetailModal() {
       }
     } finally {
       setRetrying(false);
+    }
+  };
+
+  const handleRegenerate = async (retranscribe: boolean) => {
+    if (isProcessingNow || retrying) return;
+    setMenuOpen(false);
+    stopAndReleasePlayer();
+    setRegenerating(true);
+    if (Platform.OS !== 'web') {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    }
+    setInlineNotice({
+      kind: 'info',
+      text: retranscribe
+        ? 'Re-transcribing audio & regenerating title, tasks…'
+        : 'Re-analyzing title, tasks & links…',
+    });
+    try {
+      if (!retranscribe && contentDraft.trim().length > 0 && contentDraft.trim() !== memory.content) {
+        await service.editMemory(memory.id, { content: contentDraft });
+      }
+      const outcome = await regenerateMemoryInBackground(memory.id, { retranscribe });
+      await load(memory.id);
+      setInlineNotice({
+        kind: 'success',
+        text: retranscribe
+          ? `Regenerated · ${outcome.memory.category}`
+          : `Re-analyzed · ${outcome.memory.category}`,
+      });
+    } catch (err) {
+      await load(memory.id);
+      setInlineNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Could not regenerate note.',
+      });
+    } finally {
+      setRegenerating(false);
     }
   };
 
@@ -331,6 +382,28 @@ export function MemoryDetailModal() {
               <Ionicons name="pricetag-outline" size={16} color={c.textPrimary} />
               <Text style={[styles.menuText, { color: c.textPrimary, fontFamily: f.sansMedium }]}>
                 Change category
+              </Text>
+            </Pressable>
+            {canRetranscribeAudio && (
+              <Pressable
+                onPress={() => handleRegenerate(true)}
+                disabled={isProcessingNow}
+                style={[styles.menuItem, isProcessingNow && { opacity: 0.45 }]}
+              >
+                <Ionicons name="refresh-outline" size={16} color={c.accent} />
+                <Text style={[styles.menuText, { color: c.textPrimary, fontFamily: f.sansMedium }]}>
+                  Regenerate from audio
+                </Text>
+              </Pressable>
+            )}
+            <Pressable
+              onPress={() => handleRegenerate(false)}
+              disabled={isProcessingNow}
+              style={[styles.menuItem, isProcessingNow && { opacity: 0.45 }]}
+            >
+              <Ionicons name="sparkles-outline" size={16} color={c.accent} />
+              <Text style={[styles.menuText, { color: c.textPrimary, fontFamily: f.sansMedium }]}>
+                {canRetranscribeAudio ? 'Re-analyze text only' : 'Regenerate title & tasks'}
               </Text>
             </Pressable>
             {audio && audio.deletedAt === null && (
@@ -488,6 +561,40 @@ export function MemoryDetailModal() {
               <Text style={[styles.audioDur, { color: c.textSecondary, fontFamily: f.sansMedium }]}>
                 {formatSecs(audio.durationMs)}
               </Text>
+            </View>
+          )}
+
+          {/* One-tap Regenerate Pill for voice notes with preserved audio */}
+          {canRetranscribeAudio && (
+            <View style={styles.audioActionRow}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Regenerate transcription, title, and tasks from audio"
+                onPress={() => handleRegenerate(true)}
+                disabled={isProcessingNow}
+                style={[
+                  styles.regenPill,
+                  {
+                    backgroundColor: c.surfaceElevated,
+                    borderColor: c.border,
+                    opacity: isProcessingNow ? 0.55 : 1,
+                  },
+                ]}
+              >
+                {isProcessingNow ? (
+                  <ActivityIndicator size="small" color={c.accent} />
+                ) : (
+                  <Ionicons name="refresh-outline" size={15} color={c.accent} />
+                )}
+                <Text
+                  style={[
+                    styles.regenPillText,
+                    { color: c.textPrimary, fontFamily: f.sansMedium },
+                  ]}
+                >
+                  {isProcessingNow ? 'Regenerating…' : 'Regenerate'}
+                </Text>
+              </Pressable>
             </View>
           )}
 
@@ -804,6 +911,24 @@ const styles = StyleSheet.create({
   audioDur: {
     fontSize: 13,
     fontVariant: ['tabular-nums'],
+  },
+  audioActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    marginTop: -10,
+  },
+  regenPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 7,
+    paddingHorizontal: 14,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  regenPillText: {
+    fontSize: 12,
   },
   retryCard: {
     borderRadius: 16,

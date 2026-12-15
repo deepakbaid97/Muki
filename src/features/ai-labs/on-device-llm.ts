@@ -221,9 +221,12 @@ export async function classifyWithOnDeviceLlm(
   const llama = loadLlamaRn();
   if (!llama || !isLabsModelDownloaded(modelId)) return null;
 
+  let busyAcquired = false;
   try {
     const file = getModelFile(modelId);
     await nativeModelGovernor.acquire('llm', releaseCachedLabsLlm);
+    nativeModelGovernor.beginBusy('llm');
+    busyAcquired = true;
     if (!cachedCtx || cachedId !== modelId) {
       await releaseCachedLabsLlm();
       cachedCtx = await llama.initLlama({
@@ -237,7 +240,6 @@ export async function classifyWithOnDeviceLlm(
       cachedId = modelId;
     }
 
-    nativeModelGovernor.touch('llm');
     const res = await cachedCtx.completion({
       messages: [
         {
@@ -250,10 +252,13 @@ export async function classifyWithOnDeviceLlm(
       temperature: 0.1,
       response_format: { type: 'json_object' },
     });
-    nativeModelGovernor.touch('llm');
 
     return parseValidatedLlmJson(res.content || res.text || '');
   } catch {
     return null;
+  } finally {
+    if (busyAcquired) {
+      nativeModelGovernor.endBusy('llm');
+    }
   }
 }

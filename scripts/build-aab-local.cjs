@@ -140,6 +140,16 @@ function loadSigningCredentials() {
 }
 
 function main() {
+  if (!process.argv.slice(2).includes('--skip-verify')) {
+    const verifyRes = spawnSync(process.execPath, [path.join(__dirname, 'verify.cjs')], {
+      cwd: projectRoot,
+      stdio: 'inherit',
+    });
+    if (verifyRes.status !== 0) {
+      process.exit(verifyRes.status ?? 1);
+    }
+  }
+
   const creds = loadSigningCredentials();
   const androidDir = path.join(projectRoot, 'android');
   if (!fs.existsSync(path.join(androidDir, 'gradlew.bat')) && !fs.existsSync(path.join(androidDir, 'gradlew'))) {

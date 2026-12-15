@@ -20,11 +20,15 @@ import {
 import { getPersistentAudioDirectoryUri } from '../../adapters/native/audio-vault';
 import {
   isOnDeviceSpeechAvailable,
-  LiveOnDeviceSpeechHandle,
   startLiveOnDeviceSpeech,
   supportsStrictOfflineSpeech,
 } from '../../adapters/native/on-device-speech';
+import {
+  deleteTempAudioFiles,
+  mergeWavSegmentFiles,
+} from '../../adapters/native/wav-file-ops';
 import { CaptureModality } from '../../core/domain/types';
+import { VoiceCaptureSessionController } from '../../core/usecases/voice-capture-session';
 import { useMuki } from '../context/MukiContext';
 import { CARD_SHADOW } from '../theme/tokens';
 
@@ -86,6 +90,7 @@ export function QuickCaptureOverlay() {
   }, []);
 
   const [recState, setRecState] = useState<'idle' | 'recording' | 'paused'>('idle');
+  const [pauseBusy, setPauseBusy] = useState(false);
   const [micWarning, setMicWarning] = useState<string | null>(null);
   const [onDeviceLiveActive, setOnDeviceLiveActive] = useState(false);
   const [durationMs, setDurationMs] = useState(0);
@@ -103,9 +108,7 @@ export function QuickCaptureOverlay() {
   const mediaChunksRef = useRef<Blob[]>([]);
   const speechRecRef = useRef<any>(null);
   const nativeAudioActiveRef = useRef(false);
-  const onDeviceSpeechHandleRef = useRef<LiveOnDeviceSpeechHandle | null>(null);
-  const onDeviceAudioUriRef = useRef<string | null>(null);
-  const committedTranscriptRef = useRef<string>('');
+  const onDeviceLiveActiveRef = useRef(false);
   const liveTranscriptRef = useRef<string>('');
   const latestVolumeRef = useRef<number>(0.3);
 
@@ -114,18 +117,57 @@ export function QuickCaptureOverlay() {
     setLiveTranscript(text);
   }, []);
 
+  const clearWaveformTimer = useCallback(() => {
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const sessionControllerRef = useRef<VoiceCaptureSessionController | null>(null);
+  if (!sessionControllerRef.current) {
+    sessionControllerRef.current = new VoiceCaptureSessionController({
+      startSpeechSegment: ({ outputDirectory, outputFileName, callbacks }) =>
+        startLiveOnDeviceSpeech({
+          outputDirectory,
+          outputFileName,
+          callbacks,
+        }),
+      getOutputDirectory: getPersistentAudioDirectoryUri,
+      mergeWavSegments: mergeWavSegmentFiles,
+      deleteTempFiles: deleteTempAudioFiles,
+      onStateChange: (next) => {
+        if (onDeviceLiveActiveRef.current) {
+          setRecState(next);
+          if (next !== 'recording') {
+            clearWaveformTimer();
+          }
+        }
+      },
+      onTranscriptChange: (text) => {
+        setCombinedTranscript(text);
+      },
+      onVolume: (v) => {
+        latestVolumeRef.current = v;
+      },
+      onWarning: (msg) => {
+        setMicWarning(msg);
+      },
+    });
+  }
+
   const stopMediaHardware = useCallback(
     async (abortSpeech: boolean = false) => {
-      if (timerRef.current) {
-        clearInterval(timerRef.current);
-        timerRef.current = null;
-      }
+      clearWaveformTimer();
 
-      if (onDeviceSpeechHandleRef.current) {
-        const handle = onDeviceSpeechHandleRef.current;
-        onDeviceSpeechHandleRef.current = null;
-        if (abortSpeech) handle.abort();
-        else await handle.stop();
+      if (onDeviceLiveActiveRef.current) {
+        onDeviceLiveActiveRef.current = false;
+        setOnDeviceLiveActive(false);
+        if (abortSpeech) {
+          await sessionControllerRef.current?.cancel();
+        } else {
+          await sessionControllerRef.current?.pause();
+        }
       }
 
       if (Platform.OS !== 'web' && nativeAudioActiveRef.current) {
@@ -160,12 +202,18 @@ export function QuickCaptureOverlay() {
         // ignore
       }
     },
-    [nativeRecorder]
+    [clearWaveformTimer, nativeRecorder]
   );
 
   const startWaveformLoop = useCallback(() => {
-    if (timerRef.current) clearInterval(timerRef.current);
+    clearWaveformTimer();
     timerRef.current = setInterval(() => {
+      if (
+        onDeviceLiveActiveRef.current &&
+        sessionControllerRef.current?.getState() !== 'recording'
+      ) {
+        return;
+      }
       setDurationMs((prev) => prev + 120);
       let level = latestVolumeRef.current;
       if (Platform.OS !== 'web' && nativeAudioActiveRef.current) {
@@ -175,78 +223,43 @@ export function QuickCaptureOverlay() {
         } catch {
           level = 0.22 + Math.random() * 0.55;
         }
-      } else if (!onDeviceSpeechHandleRef.current) {
-        level = 0.18 + Math.random() * 0.72;
+      } else if (onDeviceLiveActiveRef.current) {
+        // Never fake random levels if the mic briefly transitions between segments
+        if (!sessionControllerRef.current?.hasActiveLiveHandle()) {
+          level = 0.18;
+        } else {
+          latestVolumeRef.current = Math.max(0.18, latestVolumeRef.current * 0.88);
+        }
       } else {
-        latestVolumeRef.current = Math.max(0.18, latestVolumeRef.current * 0.88);
+        level = 0.18 + Math.random() * 0.72;
       }
       samplesRef.current.push(Number(level.toFixed(2)));
       if (samplesRef.current.length > 64) samplesRef.current.shift();
       setBars((prev) => [...prev.slice(1), level]);
     }, 120);
-  }, [nativeRecorder]);
-
-  const launchOnDeviceSpeechSession = useCallback(async (): Promise<boolean> => {
-    if (!isOnDeviceSpeechAvailable()) return false;
-    const outputDir = getPersistentAudioDirectoryUri();
-    const fileName = `voice_${Date.now()}.wav`;
-
-    const handle = await startLiveOnDeviceSpeech({
-      outputDirectory: outputDir,
-      outputFileName: fileName,
-      callbacks: {
-        onPartial: (partial) => {
-          const prefix = committedTranscriptRef.current;
-          const combined = prefix ? `${prefix} ${partial}` : partial;
-          setCombinedTranscript(combined.trim());
-        },
-        onFinal: (finalText) => {
-          const prefix = committedTranscriptRef.current;
-          const combined = prefix ? `${prefix} ${finalText}` : finalText;
-          committedTranscriptRef.current = combined.trim();
-          setCombinedTranscript(committedTranscriptRef.current);
-        },
-        onVolume: (v) => {
-          latestVolumeRef.current = v;
-        },
-        onAudioSaved: (uri) => {
-          onDeviceAudioUriRef.current = uri;
-        },
-        onError: (msg, code) => {
-          if (code === 'no-speech' || code === 'speech-timeout' || code === 'aborted') return;
-          setMicWarning(msg);
-        },
-        onEnd: () => {
-          onDeviceSpeechHandleRef.current = null;
-        },
-      },
-    });
-
-    if (handle) {
-      onDeviceSpeechHandleRef.current = handle;
-      setOnDeviceLiveActive(true);
-      return true;
-    }
-    return false;
-  }, [setCombinedTranscript]);
+  }, [clearWaveformTimer, nativeRecorder]);
 
   const startVoiceRecording = useCallback(async () => {
     setRecState('recording');
     setMicWarning(null);
+    onDeviceLiveActiveRef.current = false;
     setOnDeviceLiveActive(false);
     setDurationMs(0);
-    committedTranscriptRef.current = '';
-    onDeviceAudioUriRef.current = null;
     setCombinedTranscript('');
     samplesRef.current = [];
     mediaChunksRef.current = [];
 
     if (Platform.OS !== 'web') {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-      const startedOnDevice = await launchOnDeviceSpeechSession();
-      if (startedOnDevice) {
-        startWaveformLoop();
-        return;
+      if (isOnDeviceSpeechAvailable() && sessionControllerRef.current) {
+        onDeviceLiveActiveRef.current = true;
+        const startedOnDevice = await sessionControllerRef.current.start();
+        if (startedOnDevice) {
+          setOnDeviceLiveActive(true);
+          startWaveformLoop();
+          return;
+        }
+        onDeviceLiveActiveRef.current = false;
       }
 
       try {
@@ -304,7 +317,7 @@ export function QuickCaptureOverlay() {
         // ignore
       }
     }
-  }, [launchOnDeviceSpeechSession, nativeRecorder, setCombinedTranscript, startWaveformLoop]);
+  }, [nativeRecorder, setCombinedTranscript, startWaveformLoop]);
 
   useEffect(() => {
     if (captureOpen) {
@@ -337,53 +350,55 @@ export function QuickCaptureOverlay() {
   };
 
   const togglePause = async () => {
-    if (saving) return;
-    if (recState === 'recording') {
-      if (timerRef.current) {
-        clearInterval(timerRef.current);
-        timerRef.current = null;
+    if (saving || pauseBusy) return;
+    setPauseBusy(true);
+    try {
+      if (recState === 'recording') {
+        clearWaveformTimer();
+        if (onDeviceLiveActiveRef.current && sessionControllerRef.current) {
+          await sessionControllerRef.current.pause();
+        } else if (Platform.OS !== 'web' && nativeAudioActiveRef.current) {
+          try {
+            nativeRecorder.pause();
+          } catch {
+            // ignore
+          }
+        } else {
+          try {
+            mediaRecorderRef.current?.pause?.();
+          } catch {
+            // ignore
+          }
+        }
+        setRecState('paused');
+      } else if (recState === 'paused') {
+        setMicWarning(null);
+        if (onDeviceLiveActiveRef.current && sessionControllerRef.current) {
+          const resumed = await sessionControllerRef.current.resume();
+          if (resumed) {
+            setRecState('recording');
+            startWaveformLoop();
+          }
+        } else if (Platform.OS !== 'web' && nativeAudioActiveRef.current) {
+          try {
+            nativeRecorder.record();
+          } catch {
+            // ignore
+          }
+          setRecState('recording');
+          startWaveformLoop();
+        } else {
+          try {
+            mediaRecorderRef.current?.resume?.();
+          } catch {
+            // ignore
+          }
+          setRecState('recording');
+          startWaveformLoop();
+        }
       }
-      if (onDeviceSpeechHandleRef.current) {
-        committedTranscriptRef.current = liveTranscriptRef.current;
-        const handle = onDeviceSpeechHandleRef.current;
-        onDeviceSpeechHandleRef.current = null;
-        const stoppedUri = await handle.stop();
-        if (stoppedUri) {
-          onDeviceAudioUriRef.current = stoppedUri;
-        }
-      } else if (Platform.OS !== 'web' && nativeAudioActiveRef.current) {
-        try {
-          nativeRecorder.pause();
-        } catch {
-          // ignore
-        }
-      } else {
-        try {
-          mediaRecorderRef.current?.pause?.();
-        } catch {
-          // ignore
-        }
-      }
-      setRecState('paused');
-    } else if (recState === 'paused') {
-      setMicWarning(null);
-      if (onDeviceLiveActive) {
-        await launchOnDeviceSpeechSession();
-      } else if (Platform.OS !== 'web' && nativeAudioActiveRef.current) {
-        try {
-          nativeRecorder.record();
-        } catch {
-          // ignore
-        }
-      } else {
-        try {
-          mediaRecorderRef.current?.resume?.();
-        } catch {
-          // ignore
-        }
-      }
-      setRecState('recording');
-      startWaveformLoop();
+    } finally {
+      setPauseBusy(false);
     }
   };
 
@@ -419,28 +434,27 @@ export function QuickCaptureOverlay() {
     if (saving) return;
     setSaving(true);
     setMicWarning(null);
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
+    clearWaveformTimer();
 
     try {
       let audioUri = `local://muki/audio/voice_${Date.now()}.m4a`;
       let mimeType = Platform.OS === 'web' ? 'audio/webm' : 'audio/m4a';
       let sizeBytes = Math.max(12_000, Math.round(durationMs * 8));
+      let finalDurationMs = Math.max(1000, durationMs);
+      let finalTranscript = liveTranscriptRef.current.trim();
 
-      if (onDeviceLiveActive) {
-        if (onDeviceSpeechHandleRef.current) {
-          const handle = onDeviceSpeechHandleRef.current;
-          onDeviceSpeechHandleRef.current = null;
-          const stoppedAudioUri = await handle.stop();
-          if (stoppedAudioUri) {
-            onDeviceAudioUriRef.current = stoppedAudioUri;
-          }
+      if (onDeviceLiveActiveRef.current && sessionControllerRef.current) {
+        const finished = await sessionControllerRef.current.finish(durationMs);
+        onDeviceLiveActiveRef.current = false;
+        setOnDeviceLiveActive(false);
+        if (finished.audioUri) {
+          audioUri = finished.audioUri;
+          mimeType = finished.mimeType;
         }
-        if (onDeviceAudioUriRef.current) {
-          audioUri = onDeviceAudioUriRef.current;
-          mimeType = audioUri.endsWith('.wav') ? 'audio/wav' : 'audio/m4a';
+        finalDurationMs = finished.durationMs;
+        sizeBytes = finished.sizeBytes;
+        if (finished.transcript) {
+          finalTranscript = finished.transcript;
         }
       } else if (Platform.OS !== 'web' && nativeAudioActiveRef.current) {
         nativeAudioActiveRef.current = false;
@@ -464,11 +478,10 @@ export function QuickCaptureOverlay() {
         }
       }
 
-      const finalTranscript = liveTranscriptRef.current.trim();
       await captureVoiceInBackground({
         uri: audioUri,
         mimeType,
-        durationMs: Math.max(1000, durationMs),
+        durationMs: finalDurationMs,
         sizeBytes,
         waveformSamples: samplesRef.current.length > 0 ? samplesRef.current : bars,
         liveTranscriptHint: finalTranscript || undefined,
@@ -616,8 +629,11 @@ export function QuickCaptureOverlay() {
               <TextInput
                 value={liveTranscript}
                 onChangeText={(txt) => {
-                  committedTranscriptRef.current = txt;
-                  setCombinedTranscript(txt);
+                  if (onDeviceLiveActiveRef.current) {
+                    sessionControllerRef.current?.setManualTranscript(txt);
+                  } else {
+                    setCombinedTranscript(txt);
+                  }
                 }}
                 placeholder="Speak naturally…"
                 placeholderTextColor={c.textMuted}
@@ -656,9 +672,9 @@ export function QuickCaptureOverlay() {
                     accessibilityRole="button"
                     accessibilityLabel={recState === 'recording' ? 'Pause recording' : 'Resume recording'}
                     onPress={togglePause}
-                    disabled={saving}
+                    disabled={saving || pauseBusy}
                     hitSlop={10}
-                    style={styles.iconAction}
+                    style={[styles.iconAction, pauseBusy && { opacity: 0.45 }]}
                   >
                     <Ionicons
                       name={recState === 'recording' ? 'pause' : 'play'}

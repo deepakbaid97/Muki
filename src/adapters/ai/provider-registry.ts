@@ -24,7 +24,8 @@ export class OfflineTranscriptionProvider implements TranscriptionProvider {
         uri: string
       ) => Promise<{ transcript: string; confidence: number } | null>;
       onDeviceTranscribeFile?: (
-        uri: string
+        uri: string,
+        durationMs?: number
       ) => Promise<{ transcript: string; confidence: number } | null>;
     }
   ) {}
@@ -65,7 +66,7 @@ export class OfflineTranscriptionProvider implements TranscriptionProvider {
 
     // 100% on-device phone speech recognition (Android Pixel / iOS, zero PC, zero cloud)
     if (this.options?.onDeviceTranscribeFile && asset.uri && !asset.uri.startsWith('local://')) {
-      const nativeResult = await this.options.onDeviceTranscribeFile(asset.uri);
+      const nativeResult = await this.options.onDeviceTranscribeFile(asset.uri, asset.durationMs);
       if (nativeResult && nativeResult.transcript.trim().length > 0) {
         return {
           transcript: nativeResult.transcript.trim(),

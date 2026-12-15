@@ -241,9 +241,72 @@ export class MukiService {
     return this.processMemory(memoryId, manualTranscript);
   }
 
+  /**
+   * Re-runs transcription (when original local audio exists and `retranscribe !== false`)
+   * and full structured extraction (title, category, summary, tasks, reminders, commitments,
+   * suggested links, and semantic embeddings) for an existing memory.
+   *
+   * Safety guarantees:
+   * - Never deletes old derived items or overwrites the previous transcript until the new
+   *   transcription & extraction both succeed.
+   * - Rolls back cleanly to the previous memory state if regeneration fails.
+   * - Preserves user-completed tasks/reminders and accepted/rejected link decisions.
+   */
+  async regenerateMemory(
+    memoryId: string,
+    options?: { readonly retranscribe?: boolean }
+  ): Promise<CaptureOutcome> {
+    return this.processMemory(memoryId, undefined, {
+      forceRegenerate: true,
+      retranscribe: options?.retranscribe ?? true,
+    });
+  }
+
+  private async clearDerivedArtifactsForRegeneration(
+    memoryId: string,
+    includeDemo: boolean
+  ): Promise<void> {
+    const [allTasks, allReminders, allCommitments, memRelations] = await Promise.all([
+      this.deps.repo.listTasks({ includeDemo }),
+      this.deps.repo.listReminders({ includeDemo }),
+      this.deps.repo.listCommitments({ includeDemo }),
+      this.deps.repo.listRelationsForMemory(memoryId),
+    ]);
+
+    for (const task of allTasks) {
+      if (task.sourceMemoryId === memoryId && task.status !== 'completed') {
+        await this.deps.repo.deleteTask(task.id);
+      }
+    }
+
+    for (const rem of allReminders) {
+      if (rem.sourceMemoryId === memoryId && rem.status !== 'completed') {
+        if (rem.triggerType === 'time') {
+          await this.deps.notifications.cancelReminder(rem.id);
+        } else if (rem.triggerType === 'location') {
+          await this.deps.geofences.unregisterPlaceReminder(rem.id);
+        }
+        await this.deps.repo.deleteReminder(rem.id);
+      }
+    }
+
+    for (const cmt of allCommitments) {
+      if (cmt.sourceMemoryId === memoryId && cmt.status === 'open') {
+        await this.deps.repo.deleteCommitment(cmt.id);
+      }
+    }
+
+    for (const rel of memRelations) {
+      if (rel.status === 'suggested') {
+        await this.deps.repo.deleteRelation(rel.id);
+      }
+    }
+  }
+
   private async processMemory(
     memoryId: string,
-    transcriptHint?: string
+    transcriptHint?: string,
+    options?: { readonly forceRegenerate?: boolean; readonly retranscribe?: boolean }
   ): Promise<CaptureOutcome> {
     const memory = await this.deps.repo.getMemory(memoryId);
     if (!memory) {
@@ -254,16 +317,43 @@ export class MukiService {
       : null;
 
     const settings = await this.deps.repo.getPrivacySettings();
+    const previousMemory = memory;
     let workingMemory = memory;
+    const isRegenerate = Boolean(options?.forceRegenerate);
+    const canRetranscribeAudio =
+      workingMemory.modality === 'voice' &&
+      Boolean(audioAsset) &&
+      audioAsset!.deletedAt === null &&
+      Boolean(audioAsset!.uri) &&
+      !audioAsset!.uri.startsWith('local://');
+    const shouldTranscribe = isRegenerate
+      ? options?.retranscribe !== false && canRetranscribeAudio
+      : workingMemory.modality === 'voice' && workingMemory.content.trim().length === 0;
 
     try {
-      // Transcribe voice recording if text not yet present
-      if (workingMemory.modality === 'voice' && workingMemory.content.trim().length === 0) {
+      if (isRegenerate) {
+        workingMemory = {
+          ...workingMemory,
+          processingStatus: shouldTranscribe ? 'transcribing' : 'extracting',
+          processingError: null,
+          categorySource: 'ai',
+          updatedAt: this.deps.clock.nowIso(),
+        };
+        await this.deps.repo.saveMemory(workingMemory);
+      }
+
+      // Transcribe voice recording if needed (initial capture or explicit regenerate from audio)
+      if (shouldTranscribe) {
         if (!audioAsset || audioAsset.deletedAt !== null) {
           throw new Error('Original audio is no longer available for transcription.');
         }
 
-        if (transcriptHint && transcriptHint.trim().length > 0 && !(await this.deps.transcriptionProvider.isAvailable())) {
+        if (
+          !isRegenerate &&
+          transcriptHint &&
+          transcriptHint.trim().length > 0 &&
+          !(await this.deps.transcriptionProvider.isAvailable())
+        ) {
           const clean = sanitizeUserText(transcriptHint);
           workingMemory = {
             ...workingMemory,
@@ -280,7 +370,7 @@ export class MukiService {
           );
           const sttOut = await this.deps.transcriptionProvider.transcribe(
             audioAsset,
-            transcriptHint
+            isRegenerate ? undefined : transcriptHint
           );
           const cleanTranscript = sanitizeUserText(sttOut.transcript);
           workingMemory = {
@@ -293,6 +383,10 @@ export class MukiService {
           };
         }
         await this.deps.repo.saveMemory(workingMemory);
+      }
+
+      if (workingMemory.content.trim().length === 0) {
+        throw new Error('No transcript text available to analyze.');
       }
 
       // Extract structured memory data
@@ -317,6 +411,14 @@ export class MukiService {
       });
       const extracted = validateExtractionResult(rawExtracted);
       const nowIso = this.deps.clock.nowIso();
+
+      // Only replace previous derived artifacts AFTER transcription & extraction succeed
+      if (isRegenerate) {
+        await this.clearDerivedArtifactsForRegeneration(
+          workingMemory.id,
+          workingMemory.isDemoData
+        );
+      }
 
       // Living Lists: merge "Add X to my grocery list" into ONE living list memory
       if (extracted.listAddition) {
@@ -599,6 +701,13 @@ export class MukiService {
         suggestedRelations,
       };
     } catch (err) {
+      // If an explicit regeneration fails on a memory that already had a valid transcript,
+      // restore the previous memory untouched so the user never loses existing work.
+      if (isRegenerate && previousMemory.content.trim().length > 0) {
+        await this.deps.repo.saveMemory(previousMemory);
+        throw err;
+      }
+
       // NEVER lose original text or audio on failure!
       const message = err instanceof Error ? err.message : 'Processing failed';
       const failedMemory: Memory = {

@@ -382,6 +382,11 @@ export class SqliteMukiRepository implements MukiRepository {
     return rows.map((r) => JSON.parse(r.payload_json) as CommitmentRecord);
   }
 
+  async deleteCommitment(id: string): Promise<void> {
+    const db = this.requireDb();
+    await db.runAsync('DELETE FROM commitments WHERE id = ?;', [id]);
+  }
+
   async getPrivacySettings(): Promise<PrivacySettings> {
     const db = this.requireDb();
     const row = await db.getFirstAsync<{ value_json: string }>(

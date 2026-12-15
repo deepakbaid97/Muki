@@ -285,6 +285,11 @@ export class InMemoryMukiRepository implements MukiRepository {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
+  async deleteCommitment(id: string): Promise<void> {
+    this.commitments.delete(id);
+    this.flush();
+  }
+
   async getPrivacySettings(): Promise<PrivacySettings> {
     return { ...this.privacySettings };
   }

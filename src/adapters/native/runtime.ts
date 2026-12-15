@@ -159,7 +159,8 @@ export function createMukiRuntime(): MukiService {
       const settings = await repo.getPrivacySettings();
       return transcribeAudioWithOnDeviceWhisper(uri, settings.whisperModelId ?? 'base');
     },
-    onDeviceTranscribeFile: transcribeAudioFileOnDevice,
+    onDeviceTranscribeFile: (uri: string, durationMs?: number) =>
+      transcribeAudioFileOnDevice(uri, { durationMs }),
   });
   const baselineExtractor = new LocalNluExtractor();
   const extractionProvider = new LabsExtractionProvider({

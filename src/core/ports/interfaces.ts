@@ -134,6 +134,10 @@ export type NativeModelSlot = 'whisper' | 'embedding' | 'llm';
 export interface NativeModelLeaseManager {
   acquire(slot: NativeModelSlot, releaser: () => Promise<void>): Promise<void>;
   touch(slot: NativeModelSlot): void;
+  /** Suspend idle auto-eviction while a native inference call is actively running. */
+  beginBusy?(slot: NativeModelSlot): void;
+  /** Resume idle auto-eviction after a native inference call finishes. */
+  endBusy?(slot: NativeModelSlot): void;
   releaseSlot(slot: NativeModelSlot): Promise<void>;
   releaseAll(): Promise<void>;
 }
@@ -207,6 +211,7 @@ export interface MukiRepository {
   listProjects(options?: { includeDemo?: boolean }): Promise<readonly ProjectEntity[]>;
   saveCommitment(commitment: CommitmentRecord): Promise<void>;
   listCommitments(options?: { includeDemo?: boolean }): Promise<readonly CommitmentRecord[]>;
+  deleteCommitment(id: string): Promise<void>;
 
   // Privacy Settings
   getPrivacySettings(): Promise<PrivacySettings>;

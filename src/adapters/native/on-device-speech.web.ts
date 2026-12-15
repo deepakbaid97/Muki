@@ -28,6 +28,9 @@ export async function startLiveOnDeviceSpeech(): Promise<null> {
   return null;
 }
 
-export async function transcribeAudioFileOnDevice(): Promise<null> {
+export async function transcribeAudioFileOnDevice(
+  _uri?: string,
+  _options?: { readonly durationMs?: number }
+): Promise<null> {
   return null;
 }
