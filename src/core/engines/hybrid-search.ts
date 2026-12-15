@@ -8,6 +8,11 @@ import {
   lightStem,
 } from './text-utils';
 
+const GENERIC_ATTRIBUTE_TOKENS = new Set([
+  'code', 'number', 'num', 'id', 'date', 'time', 'pin', 'password', 'passcode',
+  'size', 'name', 'type', 'list', 'item', 'details', 'info', 'card', 'account',
+]);
+
 /**
  * 100% offline Hybrid Semantic + Lexical Search Engine.
  * Combines BM25-weighted stemmed token matching, character trigram fuzzy overlap,
@@ -45,7 +50,7 @@ export class HybridSearchEngine {
       for (let i = 0; i < queryStems.length; i++) {
         const stem = queryStems[i]!;
         const raw = queryTokens[i]!;
-        const exactSubstr = doc.rawLower.includes(raw);
+        const exactSubstr = raw.length >= 4 && doc.rawLower.includes(raw);
         const stemMatch = doc.stems.has(stem);
         if (exactSubstr || stemMatch) {
           const df = docFreq.get(stem) ?? 1;
@@ -57,6 +62,20 @@ export class HybridSearchEngine {
       const normalizedLexical =
         queryStems.length > 0 ? Math.min(1, lexicalScore / (queryStems.length * 1.4)) : 0;
 
+      // Guard against false-positive generic-noun collisions:
+      // e.g. "Tokyo hotel confirmation code" or "bank IFSC code" must NOT match "gate code"
+      // solely because both contain the generic word "code".
+      const hasSpecificQueryTokens = queryTokens.some(
+        (t) => !GENERIC_ATTRIBUTE_TOKENS.has(t)
+      );
+      const onlyGenericLexicalMatch =
+        matchedTerms.length > 0 &&
+        hasSpecificQueryTokens &&
+        matchedTerms.every((t) => GENERIC_ATTRIBUTE_TOKENS.has(t));
+
+      const effectiveMatchedTerms = onlyGenericLexicalMatch ? [] : matchedTerms;
+      const effectiveLexical = onlyGenericLexicalMatch ? 0 : normalizedLexical;
+
       // 2. Semantic concept vector cosine similarity
       const docConcepts = extractConceptVector(doc.fullText);
       const semanticScore = cosineSimilarity(queryConcepts, docConcepts);
@@ -65,42 +84,46 @@ export class HybridSearchEngine {
       const docTrigrams = charTrigrams(`${doc.memory.title} ${doc.memory.content}`);
       const fuzzyScore = jaccardSets(queryTrigrams, docTrigrams);
 
-      // 4. Category hint bonus ("idea about...", "decision about...", "promised...", quick facts)
+      // 4. Category hint bonus (only boosts candidates that already have real lexical or semantic signal,
+      //    so trap queries with generic words like "code" never match unrelated facts)
       let categoryBonus = 0;
+      const hasBaseSignal = effectiveMatchedTerms.length > 0 || semanticScore >= 0.25;
       const qLower = cleanQuery.toLowerCase();
-      if (/\bidea\b/.test(qLower) && doc.memory.category === 'idea') categoryBonus = 0.12;
-      else if (/\bdecid|decision\b/.test(qLower) && doc.memory.category === 'decision') categoryBonus = 0.12;
-      else if (/\bpromis|commit\b/.test(qLower) && doc.memory.category === 'commitment') categoryBonus = 0.12;
-      else if (/\btask\b/.test(qLower) && doc.memory.category === 'task') categoryBonus = 0.08;
-      else if (
-        /\b(where\s+did\s+i|park|pin|code|password|passcode|locker|wifi|gate|plate|room\s+number|size)\b/.test(
-          qLower
-        ) &&
-        doc.memory.category === 'fact'
-      ) {
-        categoryBonus = 0.14;
+      if (hasBaseSignal) {
+        if (/\bidea\b/.test(qLower) && doc.memory.category === 'idea') categoryBonus = 0.12;
+        else if (/\bdecid|decision\b/.test(qLower) && doc.memory.category === 'decision') categoryBonus = 0.12;
+        else if (/\bpromis|commit\b/.test(qLower) && doc.memory.category === 'commitment') categoryBonus = 0.12;
+        else if (/\btask\b/.test(qLower) && doc.memory.category === 'task') categoryBonus = 0.08;
+        else if (
+          /\b(where\s+did\s+i|park|pin|code|password|passcode|locker|wifi|gate|plate|room\s+number|size)\b/.test(
+            qLower
+          ) &&
+          doc.memory.category === 'fact'
+        ) {
+          categoryBonus = 0.14;
+        }
       }
 
       const combinedScore =
-        normalizedLexical * 0.55 +
+        effectiveLexical * 0.55 +
         semanticScore * 0.38 +
         fuzzyScore * 0.15 +
         categoryBonus;
 
-      if (combinedScore >= 0.14 || matchedTerms.length > 0) {
+      if (combinedScore >= 0.14 || effectiveMatchedTerms.length > 0) {
         const matchMode: SearchHit['matchMode'] =
-          normalizedLexical > 0.05 && semanticScore > 0.15
+          effectiveLexical > 0.05 && semanticScore > 0.15
             ? 'hybrid'
-            : semanticScore > normalizedLexical
+            : semanticScore > effectiveLexical
               ? 'semantic'
               : 'keyword';
 
         hits.push({
           memory: doc.memory,
           score: Number(combinedScore.toFixed(4)),
-          matchedTerms,
+          matchedTerms: effectiveMatchedTerms,
           matchMode,
-          snippet: this.buildSnippet(doc.memory.content, matchedTerms),
+          snippet: this.buildSnippet(doc.memory.content, effectiveMatchedTerms),
         });
       }
     }

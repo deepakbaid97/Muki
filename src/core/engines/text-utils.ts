@@ -63,13 +63,20 @@ const CONCEPT_CLUSTERS: Record<string, readonly string[]> = {
     'prescription', 'sleep', 'water', 'diet', 'health', 'appointment',
   ],
   travel_commute: [
-    'flight', 'train', 'hotel', 'trip', 'travel', 'packing', 'airport',
-    'passport', 'visa', 'booking', 'itinerary',
+    'flight', 'train', 'trip', 'travel', 'packing', 'airport',
+    'booking', 'itinerary', 'vacation',
   ],
-  parking_codes_facts: [
-    'park', 'parked', 'parking', 'car', 'pillar', 'bay', 'level', 'garage',
-    'locker', 'pin', 'code', 'passcode', 'password', 'wifi', 'gate', 'door',
-    'room', 'seat', 'plate', 'size',
+  identity_documents: [
+    'passport', 'visa', 'immigration', 'license', 'aadhaar', 'ssn',
+  ],
+  parking_vehicle: [
+    'park', 'parked', 'parking', 'car', 'vehicle', 'pillar', 'bay', 'level', 'garage', 'plate',
+  ],
+  access_codes_wifi: [
+    'locker', 'pin', 'passcode', 'password', 'wifi', 'router', 'wireless', 'gate', 'door',
+  ],
+  sizes_measurements: [
+    'size', 'shoe', 'shirt', 'waist',
   ],
 };
 

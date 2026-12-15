@@ -465,7 +465,7 @@ export class LocalNluExtractor implements ExtractionProvider {
         text
       );
     const isDecision =
-      /\b(decided\s+to|we\s+decided|decision:|i\s+decided|agreed\s+to\s+go\s+with|finalized\s+the\s+price)\b/i.test(
+      /\b(decided\s+to|we\s+decided|i\s+decided|agreed\s+to\s+go\s+with|finalized\s+the\s+price)\b|\bdecision\s*:/i.test(
         text
       );
     const isReminderRequest = /\bremind\s+me\b/i.test(lower) || location !== null;

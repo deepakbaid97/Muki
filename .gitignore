@@ -46,3 +46,6 @@ yarn-error.*
 
 # Local space-free Windows Android SDK junction
 .sdk
+
+# Ephemeral eval run reports (baseline.json stays tracked)
+tests/evaluation/reports/
