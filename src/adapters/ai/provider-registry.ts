@@ -4,6 +4,7 @@ import {
   ExtractionProvider,
   TranscriptionOutput,
   TranscriptionProvider,
+  TranscriptionVocabularyHints,
 } from '../../core/ports/interfaces';
 
 /**
@@ -21,11 +22,13 @@ export class OfflineTranscriptionProvider implements TranscriptionProvider {
     private readonly options?: {
       getVoiceEngine?: () => Promise<VoiceEngineMode>;
       onDeviceWhisperTranscribe?: (
-        uri: string
+        uri: string,
+        vocabularyHints?: TranscriptionVocabularyHints
       ) => Promise<{ transcript: string; confidence: number } | null>;
       onDeviceTranscribeFile?: (
         uri: string,
-        durationMs?: number
+        durationMs?: number,
+        vocabularyHints?: TranscriptionVocabularyHints
       ) => Promise<{ transcript: string; confidence: number } | null>;
     }
   ) {}
@@ -34,8 +37,13 @@ export class OfflineTranscriptionProvider implements TranscriptionProvider {
     return true;
   }
 
-  async transcribe(asset: AudioAsset, hintText?: string): Promise<TranscriptionOutput> {
+  async transcribe(
+    asset: AudioAsset,
+    hintText?: string,
+    options?: { readonly vocabularyHints?: TranscriptionVocabularyHints }
+  ): Promise<TranscriptionOutput> {
     const voiceEngine = (await this.options?.getVoiceEngine?.()) ?? 'device-builtin';
+    const vocabularyHints = options?.vocabularyHints;
 
     // When user explicitly selected On-Device Whisper, run Whisper on the saved WAV first
     // so they get cleaner punctuation, accents, and Hinglish accuracy over raw live preview.
@@ -45,7 +53,10 @@ export class OfflineTranscriptionProvider implements TranscriptionProvider {
       asset.uri &&
       !asset.uri.startsWith('local://')
     ) {
-      const whisperResult = await this.options.onDeviceWhisperTranscribe(asset.uri);
+      const whisperResult = await this.options.onDeviceWhisperTranscribe(
+        asset.uri,
+        vocabularyHints
+      );
       if (whisperResult && whisperResult.transcript.trim().length > 0) {
         return {
           transcript: whisperResult.transcript.trim(),
@@ -66,7 +77,11 @@ export class OfflineTranscriptionProvider implements TranscriptionProvider {
 
     // 100% on-device phone speech recognition (Android Pixel / iOS, zero PC, zero cloud)
     if (this.options?.onDeviceTranscribeFile && asset.uri && !asset.uri.startsWith('local://')) {
-      const nativeResult = await this.options.onDeviceTranscribeFile(asset.uri, asset.durationMs);
+      const nativeResult = await this.options.onDeviceTranscribeFile(
+        asset.uri,
+        asset.durationMs,
+        vocabularyHints
+      );
       if (nativeResult && nativeResult.transcript.trim().length > 0) {
         return {
           transcript: nativeResult.transcript.trim(),

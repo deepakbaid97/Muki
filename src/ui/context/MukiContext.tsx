@@ -18,6 +18,7 @@ import {
   CommitmentRecord,
   DailyPlanProposal,
   DEFAULT_PRIVACY_SETTINGS,
+  LexiconEntry,
   Memory,
   MemoryRelation,
   PersonEntity,
@@ -28,6 +29,7 @@ import {
   TaskItem,
   WeeklyOverview,
 } from '../../core/domain/types';
+import { buildContextualStrings } from '../../core/engines/lexicon-engine';
 import { CaptureOutcome, MukiService, VoiceCaptureInput } from '../../core/usecases/muki-service';
 import { shouldShowOnboarding } from '../../core/usecases/onboarding-flow';
 import { DARK_THEME, LIGHT_THEME, MukiTheme } from '../theme/tokens';
@@ -65,6 +67,8 @@ interface MukiContextValue {
   readonly people: readonly PersonEntity[];
   readonly projects: readonly ProjectEntity[];
   readonly commitments: readonly CommitmentRecord[];
+  readonly lexiconEntries: readonly LexiconEntry[];
+  readonly vocabularyContextualStrings: readonly string[];
   readonly suggestedRelations: readonly MemoryRelation[];
   readonly privacySettings: PrivacySettings;
   readonly dailyPlan: DailyPlanProposal | null;
@@ -124,6 +128,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
   const [people, setPeople] = useState<readonly PersonEntity[]>([]);
   const [projects, setProjects] = useState<readonly ProjectEntity[]>([]);
   const [commitments, setCommitments] = useState<readonly CommitmentRecord[]>([]);
+  const [lexiconEntries, setLexiconEntries] = useState<readonly LexiconEntry[]>([]);
   const [suggestedRelations, setSuggestedRelations] = useState<readonly MemoryRelation[]>([]);
   const [privacySettings, setPrivacySettings] = useState<PrivacySettings>(DEFAULT_PRIVACY_SETTINGS);
   const [availableMinutes, setAvailableMinutes] = useState(180);
@@ -147,6 +152,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       ppls,
       prjs,
       cmts,
+      lex,
       rels,
       plan,
       weekly,
@@ -159,6 +165,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       service.listPeople(),
       service.listProjects(),
       service.listCommitments(),
+      service.listLexiconEntries(),
       service.listSuggestedRelations(),
       service.getDailyPlan(availableMinutes),
       service.getWeeklyOverview(),
@@ -171,6 +178,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
     setPeople(ppls);
     setProjects(prjs);
     setCommitments(cmts);
+    setLexiconEntries(lex);
     setSuggestedRelations(rels);
     setDailyPlan(plan);
     setWeeklyOverview(weekly);
@@ -460,6 +468,17 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
     return systemScheme === 'dark' ? DARK_THEME : LIGHT_THEME;
   }, [privacySettings.themePreference, systemScheme]);
 
+  const vocabularyContextualStrings = useMemo(
+    () =>
+      buildContextualStrings({
+        lexiconEntries,
+        people,
+        projects,
+        places,
+      }),
+    [lexiconEntries, people, projects, places]
+  );
+
   const value = useMemo<MukiContextValue>(
     () => ({
       ready,
@@ -490,6 +509,8 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       people,
       projects,
       commitments,
+      lexiconEntries,
+      vocabularyContextualStrings,
       suggestedRelations,
       privacySettings,
       dailyPlan,
@@ -529,6 +550,8 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       people,
       projects,
       commitments,
+      lexiconEntries,
+      vocabularyContextualStrings,
       suggestedRelations,
       privacySettings,
       dailyPlan,

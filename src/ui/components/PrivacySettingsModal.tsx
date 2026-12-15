@@ -24,6 +24,7 @@ export function PrivacySettingsModal() {
     setSettingsOpen,
     replayOnboarding,
     privacySettings,
+    lexiconEntries,
     service,
     theme,
     overlayState,
@@ -163,8 +164,11 @@ export function PrivacySettingsModal() {
               {route === 'voice' && (
                 <VoiceTranscriptionSettingsView
                   theme={theme}
+                  service={service}
+                  lexiconEntries={lexiconEntries}
                   privacySettings={privacySettings}
                   onUpdateSettings={updateSettings}
+                  onRefreshAll={refreshAll}
                   onBack={() => navigateTo('overview')}
                   showToast={showToast}
                 />

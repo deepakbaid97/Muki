@@ -20,8 +20,10 @@ import {
   Memory,
   MemoryCategory,
   MemoryRelation,
+  NounCorrectionRecord,
   TaskItem,
 } from '../../core/domain/types';
+import type { LearnedNounUpdate } from '../../core/usecases/muki-service';
 import { useMuki } from '../context/MukiContext';
 import { CARD_SHADOW } from '../theme/tokens';
 
@@ -61,6 +63,10 @@ export function MemoryDetailModal() {
   const [inlineNotice, setInlineNotice] = useState<{
     kind: 'info' | 'error' | 'success';
     text: string;
+  } | null>(null);
+  const [learnedBanner, setLearnedBanner] = useState<{
+    readonly updates: readonly LearnedNounUpdate[];
+    readonly matchingOtherMemoryIds: readonly string[];
   } | null>(null);
 
   const playerRef = useRef<AudioPlayer | null>(null);
@@ -103,6 +109,7 @@ export function MemoryDetailModal() {
   useEffect(() => {
     stopAndReleasePlayer();
     setInlineNotice(null);
+    setLearnedBanner(null);
     setMenuOpen(false);
     setCategoryPickerOpen(false);
     if (selectedMemoryId) {
@@ -191,7 +198,7 @@ export function MemoryDetailModal() {
 
   const handleSaveEdits = async () => {
     try {
-      await service.editMemory(memory.id, {
+      const outcome = await service.editMemoryWithLearning(memory.id, {
         title: titleDraft,
         content: contentDraft || memory.content || 'Untitled',
         category: categoryDraft,
@@ -199,12 +206,89 @@ export function MemoryDetailModal() {
       });
       await refreshAll();
       await load(memory.id);
-      setInlineNotice({ kind: 'success', text: 'Saved' });
+      if (outcome.learned.length > 0) {
+        setLearnedBanner({
+          updates: outcome.learned,
+          matchingOtherMemoryIds: outcome.matchingOtherMemoryIds,
+        });
+        setInlineNotice(null);
+      } else {
+        setLearnedBanner(null);
+        setInlineNotice({ kind: 'success', text: 'Saved' });
+      }
     } catch (err) {
       setInlineNotice({
         kind: 'error',
         text: err instanceof Error ? err.message : 'Save failed',
       });
+    }
+  };
+
+  const handleUndoLearned = async () => {
+    if (!learnedBanner) return;
+    for (const item of learnedBanner.updates) {
+      if (item.createdNewEntry) {
+        await service.deleteLexiconEntry(item.entry.id);
+      } else if (item.alias) {
+        await service.removeLexiconAlias(item.entry.id, item.alias);
+      }
+    }
+    setLearnedBanner(null);
+    await refreshAll();
+    setInlineNotice({ kind: 'info', text: 'Removed from personal vocabulary' });
+  };
+
+  const handleRippleFixLearned = async () => {
+    if (!learnedBanner) return;
+    const primary = learnedBanner.updates.find((u) => u.alias.length >= 3);
+    if (!primary) return;
+    const fixed = await service.applyCorrectionToMemories(
+      primary.alias,
+      primary.canonical,
+      learnedBanner.matchingOtherMemoryIds
+    );
+    setLearnedBanner((prev) => (prev ? { ...prev, matchingOtherMemoryIds: [] } : null));
+    await refreshAll();
+    showToast(`Updated ${fixed} older note${fixed === 1 ? '' : 's'}`);
+  };
+
+  const handleResolveNounCorrection = async (
+    correction: NounCorrectionRecord,
+    decision: 'accept' | 'revert' | 'dismiss',
+    chosenCanonical?: string
+  ) => {
+    if (Platform.OS !== 'web') {
+      Haptics.selectionAsync().catch(() => {});
+    }
+    const res = await service.resolveNounCorrection(
+      memory.id,
+      correction.id,
+      decision,
+      chosenCanonical
+    );
+    await refreshAll();
+    await load(memory.id);
+    if (decision === 'accept') {
+      const target = chosenCanonical ?? correction.corrected;
+      if (res.learnedEntry && res.matchingOtherMemoryIds.length > 0) {
+        setLearnedBanner({
+          updates: [
+            {
+              entry: res.learnedEntry,
+              alias: correction.original,
+              canonical: target,
+              createdNewEntry: false,
+            },
+          ],
+          matchingOtherMemoryIds: res.matchingOtherMemoryIds,
+        });
+      } else {
+        setInlineNotice({ kind: 'success', text: `Learned "${target}"` });
+      }
+    } else if (decision === 'revert') {
+      setInlineNotice({ kind: 'info', text: `Reverted to "${correction.original}"` });
+    } else {
+      setInlineNotice({ kind: 'info', text: `Kept "${correction.original}"` });
     }
   };
 
@@ -685,6 +769,159 @@ export function MemoryDetailModal() {
             </Pressable>
           )}
 
+          {/* Passive Learning Feedback Banner (Learned noun + Undo + optional retroactive ripple fix) */}
+          {learnedBanner && learnedBanner.updates.length > 0 && (
+            <View
+              style={[
+                styles.nounCard,
+                { backgroundColor: c.successSoft, borderColor: c.border },
+              ]}
+            >
+              <View style={styles.nounCardTop}>
+                <Ionicons name="sparkles-outline" size={15} color={c.success} />
+                <Text
+                  style={[
+                    styles.nounCardText,
+                    { color: c.textPrimary, fontFamily: f.sansMedium },
+                  ]}
+                >
+                  Learned “{learnedBanner.updates.map((u) => u.canonical).join(', ')}” for future
+                  captures
+                </Text>
+              </View>
+              <View style={styles.nounActionRow}>
+                {learnedBanner.matchingOtherMemoryIds.length > 0 && (
+                  <Pressable
+                    onPress={handleRippleFixLearned}
+                    style={[styles.nounChipBtn, { backgroundColor: c.accent }]}
+                  >
+                    <Text
+                      style={[
+                        styles.nounChipBtnText,
+                        { color: c.accentText, fontFamily: f.sansSemiBold },
+                      ]}
+                    >
+                      Fix {learnedBanner.matchingOtherMemoryIds.length} older note
+                      {learnedBanner.matchingOtherMemoryIds.length === 1 ? '' : 's'}
+                    </Text>
+                  </Pressable>
+                )}
+                <Pressable
+                  onPress={handleUndoLearned}
+                  style={[styles.nounChipBtn, { backgroundColor: c.surface }]}
+                >
+                  <Text
+                    style={[
+                      styles.nounChipBtnText,
+                      { color: c.textSecondary, fontFamily: f.sansMedium },
+                    ]}
+                  >
+                    Undo
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          )}
+
+          {/* Inline Proper-Noun Auto-Fix & "Did you mean?" Chips */}
+          {(memory.nounCorrections ?? [])
+            .filter((nc) => nc.status === 'auto_applied' || nc.status === 'suggested')
+            .map((nc) =>
+              nc.status === 'auto_applied' ? (
+                <View
+                  key={nc.id}
+                  style={[
+                    styles.autoFixPill,
+                    { backgroundColor: c.surfaceElevated, borderColor: c.border },
+                  ]}
+                >
+                  <Ionicons name="checkmark-circle-outline" size={15} color={c.accent} />
+                  <Text
+                    style={[
+                      styles.autoFixText,
+                      { color: c.textSecondary, fontFamily: f.sansRegular },
+                    ]}
+                  >
+                    Fixed “{nc.original}” → “{nc.corrected}”
+                  </Text>
+                  <Pressable
+                    onPress={() => handleResolveNounCorrection(nc, 'revert')}
+                    hitSlop={6}
+                  >
+                    <Text
+                      style={[
+                        styles.autoFixAction,
+                        { color: c.accent, fontFamily: f.sansSemiBold },
+                      ]}
+                    >
+                      Revert
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <View
+                  key={nc.id}
+                  style={[
+                    styles.nounCard,
+                    { backgroundColor: c.terracottaSoft, borderColor: c.border },
+                  ]}
+                >
+                  <View style={styles.nounCardTop}>
+                    <Ionicons name="help-circle-outline" size={16} color={c.terracotta} />
+                    <Text
+                      style={[
+                        styles.nounCardText,
+                        { color: c.textPrimary, fontFamily: f.sansMedium },
+                      ]}
+                    >
+                      Did you mean{' '}
+                      {(nc.candidates && nc.candidates.length > 0
+                        ? nc.candidates
+                        : [nc.corrected]
+                      )
+                        .map((cand) => `“${cand}”`)
+                        .join(' or ')}{' '}
+                      instead of “{nc.original}”?
+                    </Text>
+                  </View>
+                  <View style={styles.nounActionRow}>
+                    {(nc.candidates && nc.candidates.length > 0
+                      ? nc.candidates
+                      : [nc.corrected]
+                    ).map((cand) => (
+                      <Pressable
+                        key={cand}
+                        onPress={() => handleResolveNounCorrection(nc, 'accept', cand)}
+                        style={[styles.nounChipBtn, { backgroundColor: c.accent }]}
+                      >
+                        <Text
+                          style={[
+                            styles.nounChipBtnText,
+                            { color: c.accentText, fontFamily: f.sansSemiBold },
+                          ]}
+                        >
+                          Use “{cand}”
+                        </Text>
+                      </Pressable>
+                    ))}
+                    <Pressable
+                      onPress={() => handleResolveNounCorrection(nc, 'dismiss')}
+                      style={[styles.nounChipBtn, { backgroundColor: c.surface }]}
+                    >
+                      <Text
+                        style={[
+                          styles.nounChipBtnText,
+                          { color: c.textSecondary, fontFamily: f.sansMedium },
+                        ]}
+                      >
+                        Keep “{nc.original}”
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
+              )
+            )}
+
           {/* Original unmodified quote (only if user edited transcript) */}
           {memory.rawText.length > 0 && memory.rawText !== memory.content && (
             <View style={[styles.originalNoteBox, { borderLeftColor: c.borderStrong }]}>
@@ -973,6 +1210,51 @@ const styles = StyleSheet.create({
   },
   saveEditsText: {
     fontSize: 13,
+  },
+  autoFixPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    alignSelf: 'flex-start',
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  autoFixText: {
+    fontSize: 12.5,
+  },
+  autoFixAction: {
+    fontSize: 12.5,
+  },
+  nounCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 13,
+    gap: 10,
+  },
+  nounCardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  nounCardText: {
+    flex: 1,
+    fontSize: 13.5,
+    lineHeight: 19,
+  },
+  nounActionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  nounChipBtn: {
+    paddingVertical: 7,
+    paddingHorizontal: 13,
+    borderRadius: 999,
+  },
+  nounChipBtnText: {
+    fontSize: 12.5,
   },
   originalNoteBox: {
     borderLeftWidth: 2,

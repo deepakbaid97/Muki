@@ -1,7 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
+import { startLiveOnDeviceSpeech } from '../../adapters/native/on-device-speech';
 import { AssistantMessage, MemoryCategory, SearchHit } from '../../core/domain/types';
+import { VoiceSearchController, VoiceSearchState } from '../../core/usecases/voice-search-controller';
 import { useMuki } from '../context/MukiContext';
 import { CARD_SHADOW } from '../theme/tokens';
 
@@ -38,12 +41,14 @@ export function VaultScreen() {
     memories,
     people,
     projects,
+    lexiconEntries,
+    vocabularyContextualStrings,
     service,
-    openCapture,
     openMemoryDetail,
     setSettingsOpen,
     sendAssistantQuestion,
     clearAssistantHistory,
+    showToast,
   } = useMuki();
 
   const [query, setQuery] = useState('');
@@ -51,6 +56,44 @@ export function VaultScreen() {
   const [searchHits, setSearchHits] = useState<SearchHit[] | null>(null);
   const [activeAnswer, setActiveAnswer] = useState<AssistantMessage | null>(null);
   const [asking, setAsking] = useState(false);
+  const [voiceState, setVoiceState] = useState<VoiceSearchState>('idle');
+
+  const contextualStringsRef = useRef(vocabularyContextualStrings);
+  contextualStringsRef.current = vocabularyContextualStrings;
+  const lexiconEntriesRef = useRef(lexiconEntries);
+  lexiconEntriesRef.current = lexiconEntries;
+  const askSubmitRef = useRef<(override?: string) => Promise<void>>(async () => {});
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+
+  const voiceSearchRef = useRef<VoiceSearchController | null>(null);
+  if (!voiceSearchRef.current) {
+    voiceSearchRef.current = new VoiceSearchController({
+      startListening: ({ contextualStrings, persistRecording, continuous, callbacks }) =>
+        startLiveOnDeviceSpeech({
+          contextualStrings,
+          persistRecording,
+          continuous,
+          callbacks,
+        }),
+      getContextualStrings: () => contextualStringsRef.current,
+      getLexiconEntries: () => lexiconEntriesRef.current,
+      onStateChange: setVoiceState,
+      onQueryChange: (spoken) => setQuery(spoken),
+      onFinalQuery: (spoken) => {
+        if (isQuestionLike(spoken) || spoken.split(/\s+/).length >= 3) {
+          void askSubmitRef.current(spoken);
+        }
+      },
+      onError: (msg) => showToastRef.current(msg),
+    });
+  }
+
+  useEffect(() => {
+    return () => {
+      voiceSearchRef.current?.cancel();
+    };
+  }, []);
 
   const c = theme.colors;
   const f = theme.fonts;
@@ -97,6 +140,14 @@ export function VaultScreen() {
     } finally {
       setAsking(false);
     }
+  };
+  askSubmitRef.current = handleAskSubmit;
+
+  const handleToggleVoiceSearch = async () => {
+    if (Platform.OS !== 'web') {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    }
+    await voiceSearchRef.current?.toggle();
   };
 
   // Auto-answer natural questions smoothly after a brief pause
@@ -171,25 +222,44 @@ export function VaultScreen() {
         style={[
           styles.searchPill,
           CARD_SHADOW,
-          { backgroundColor: c.surface, borderColor: c.border },
+          {
+            backgroundColor: c.surface,
+            borderColor: voiceState === 'listening' ? c.terracotta : c.border,
+          },
         ]}
       >
-        <Ionicons name="search-outline" size={18} color={c.textSecondary} />
+        <Ionicons
+          name="search-outline"
+          size={18}
+          color={voiceState === 'listening' ? c.terracotta : c.textSecondary}
+        />
         <TextInput
           value={query}
-          onChangeText={setQuery}
+          onChangeText={(text) => {
+            if (voiceState === 'listening') {
+              voiceSearchRef.current?.cancel();
+            }
+            setQuery(text);
+          }}
           onSubmitEditing={() => handleAskSubmit()}
           returnKeyType="search"
-          placeholder="Ask or search anything…"
-          placeholderTextColor={c.textMuted}
+          placeholder={
+            voiceState === 'listening'
+              ? 'Listening… ask or search'
+              : 'Ask or search anything…'
+          }
+          placeholderTextColor={voiceState === 'listening' ? c.terracotta : c.textMuted}
           style={[
             styles.searchInput,
             { color: c.textPrimary, fontFamily: f.sansRegular },
           ]}
         />
-        {query.length > 0 ? (
+        {query.length > 0 && voiceState !== 'listening' && (
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Clear search"
             onPress={() => {
+              voiceSearchRef.current?.cancel();
               setQuery('');
               setActiveAnswer(null);
               clearAssistantHistory();
@@ -198,11 +268,26 @@ export function VaultScreen() {
           >
             <Ionicons name="close" size={18} color={c.textSecondary} />
           </Pressable>
-        ) : (
-          <Pressable onPress={() => openCapture('voice')} hitSlop={8}>
-            <Ionicons name="mic-outline" size={18} color={c.accent} />
-          </Pressable>
         )}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
+            voiceState === 'listening' ? 'Stop voice search' : 'Voice search'
+          }
+          onPress={handleToggleVoiceSearch}
+          hitSlop={8}
+          style={
+            voiceState === 'listening'
+              ? [styles.listeningMicPill, { backgroundColor: c.terracottaSoft }]
+              : undefined
+          }
+        >
+          <Ionicons
+            name={voiceState === 'listening' ? 'stop-circle' : 'mic-outline'}
+            size={voiceState === 'listening' ? 20 : 18}
+            color={voiceState === 'listening' ? c.terracotta : c.accent}
+          />
+        </Pressable>
       </View>
 
       {/* Grounded Answer Hero Card (Appears cleanly when asking a question) */}
@@ -535,6 +620,13 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 15,
     paddingVertical: 0,
+  },
+  listeningMicPill: {
+    width: 30,
+    height: 30,
+    borderRadius: 99,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   answerCard: {
     borderRadius: 22,

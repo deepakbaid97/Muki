@@ -119,6 +119,7 @@ const ExportBundleSchema = z.object({
   people: z.array(z.any()),
   projects: z.array(z.any()),
   commitments: z.array(z.any()),
+  lexiconEntries: z.array(z.any()).optional(),
 });
 
 export function validateExportBundle(payload: unknown): MukiExportBundle {

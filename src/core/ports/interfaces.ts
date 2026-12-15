@@ -3,6 +3,7 @@ import {
   AudioAsset,
   CommitmentRecord,
   ExtractionResult,
+  LexiconEntry,
   Memory,
   MemoryCategory,
   MemoryEmbeddingChunk,
@@ -41,6 +42,11 @@ export interface AudioVaultPort {
   wipeAll(): Promise<void>;
 }
 
+export interface TranscriptionVocabularyHints {
+  readonly whisperPrompt?: string;
+  readonly contextualStrings?: readonly string[];
+}
+
 export interface TranscriptionOutput {
   readonly transcript: string;
   readonly origin: ProcessingOrigin;
@@ -51,7 +57,11 @@ export interface TranscriptionProvider {
   readonly id: string;
   readonly origin: ProcessingOrigin;
   isAvailable(): Promise<boolean>;
-  transcribe(asset: AudioAsset, hintText?: string): Promise<TranscriptionOutput>;
+  transcribe(
+    asset: AudioAsset,
+    hintText?: string,
+    options?: { readonly vocabularyHints?: TranscriptionVocabularyHints }
+  ): Promise<TranscriptionOutput>;
 }
 
 export interface ExtractionProvider {
@@ -212,6 +222,12 @@ export interface MukiRepository {
   saveCommitment(commitment: CommitmentRecord): Promise<void>;
   listCommitments(options?: { includeDemo?: boolean }): Promise<readonly CommitmentRecord[]>;
   deleteCommitment(id: string): Promise<void>;
+
+  // Personal Lexicon (proper nouns, aliases & learned spellings)
+  saveLexiconEntry(entry: LexiconEntry): Promise<void>;
+  getLexiconEntry(id: string): Promise<LexiconEntry | null>;
+  listLexiconEntries(): Promise<readonly LexiconEntry[]>;
+  deleteLexiconEntry(id: string): Promise<void>;
 
   // Privacy Settings
   getPrivacySettings(): Promise<PrivacySettings>;

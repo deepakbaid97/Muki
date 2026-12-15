@@ -155,12 +155,17 @@ export function createMukiRuntime(): MukiService {
       const settings = await repo.getPrivacySettings();
       return settings.voiceEngine ?? 'device-builtin';
     },
-    onDeviceWhisperTranscribe: async (uri: string) => {
+    onDeviceWhisperTranscribe: async (uri, vocabularyHints) => {
       const settings = await repo.getPrivacySettings();
-      return transcribeAudioWithOnDeviceWhisper(uri, settings.whisperModelId ?? 'base');
+      return transcribeAudioWithOnDeviceWhisper(uri, settings.whisperModelId ?? 'base', {
+        prompt: vocabularyHints?.whisperPrompt,
+      });
     },
-    onDeviceTranscribeFile: (uri: string, durationMs?: number) =>
-      transcribeAudioFileOnDevice(uri, { durationMs }),
+    onDeviceTranscribeFile: (uri, durationMs, vocabularyHints) =>
+      transcribeAudioFileOnDevice(uri, {
+        durationMs,
+        contextualStrings: vocabularyHints?.contextualStrings,
+      }),
   });
   const baselineExtractor = new LocalNluExtractor();
   const extractionProvider = new LabsExtractionProvider({

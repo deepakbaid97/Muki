@@ -3,6 +3,7 @@ import {
   AudioAsset,
   CommitmentRecord,
   DEFAULT_PRIVACY_SETTINGS,
+  LexiconEntry,
   Memory,
   MemoryCategory,
   MemoryRelation,
@@ -387,6 +388,36 @@ export class SqliteMukiRepository implements MukiRepository {
     await db.runAsync('DELETE FROM commitments WHERE id = ?;', [id]);
   }
 
+  async saveLexiconEntry(entry: LexiconEntry): Promise<void> {
+    const db = this.requireDb();
+    await db.runAsync(
+      'INSERT OR REPLACE INTO lexicon_entries (id, normalized_canonical, kind, payload_json) VALUES (?, ?, ?, ?);',
+      [entry.id, entry.normalizedCanonical, entry.kind, JSON.stringify(entry)]
+    );
+  }
+
+  async getLexiconEntry(id: string): Promise<LexiconEntry | null> {
+    const db = this.requireDb();
+    const row = await db.getFirstAsync<{ payload_json: string }>(
+      'SELECT payload_json FROM lexicon_entries WHERE id = ?;',
+      [id]
+    );
+    return row ? (JSON.parse(row.payload_json) as LexiconEntry) : null;
+  }
+
+  async listLexiconEntries(): Promise<readonly LexiconEntry[]> {
+    const db = this.requireDb();
+    const rows = await db.getAllAsync<{ payload_json: string }>(
+      'SELECT payload_json FROM lexicon_entries ORDER BY normalized_canonical ASC;'
+    );
+    return rows.map((r) => JSON.parse(r.payload_json) as LexiconEntry);
+  }
+
+  async deleteLexiconEntry(id: string): Promise<void> {
+    const db = this.requireDb();
+    await db.runAsync('DELETE FROM lexicon_entries WHERE id = ?;', [id]);
+  }
+
   async getPrivacySettings(): Promise<PrivacySettings> {
     const db = this.requireDb();
     const row = await db.getFirstAsync<{ value_json: string }>(
@@ -418,6 +449,7 @@ export class SqliteMukiRepository implements MukiRepository {
       DELETE FROM people;
       DELETE FROM projects;
       DELETE FROM commitments;
+      DELETE FROM lexicon_entries;
       DELETE FROM app_settings;
       DELETE FROM memory_embeddings;
     `);

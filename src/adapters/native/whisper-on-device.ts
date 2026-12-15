@@ -73,6 +73,7 @@ export interface WhisperTranscribeOptionsLike {
   beamSize?: number;
   bestOf?: number;
   tokenTimestamps?: boolean;
+  prompt?: string;
   onProgress?: (progress: number) => void;
 }
 
@@ -206,9 +207,11 @@ function cleanWhisperTranscript(raw: string): string {
 
 export function buildWhisperTranscribeOptions(
   modelId: WhisperModelId,
-  onProgress?: (progress: number) => void
+  onProgress?: (progress: number) => void,
+  prompt?: string
 ): WhisperTranscribeOptionsLike {
   const spec = getWhisperModelSpec(modelId);
+  const trimmedPrompt = prompt?.trim();
   return {
     language: spec.language,
     maxThreads: 4,
@@ -219,6 +222,7 @@ export function buildWhisperTranscribeOptions(
     // Omit beamSize so whisper.cpp uses fast greedy decoding instead of beam search overhead.
     bestOf: 1,
     tokenTimestamps: false,
+    ...(trimmedPrompt ? { prompt: trimmedPrompt } : {}),
     onProgress,
   };
 }
@@ -230,6 +234,7 @@ export async function transcribeAudioWithOnDeviceWhisper(
     readonly whisperModule?: WhisperRnModuleLike | null;
     readonly modelFileUri?: string | null;
     readonly governor?: NativeModelLeaseManager;
+    readonly prompt?: string;
   }
 ): Promise<{ transcript: string; confidence: number } | null> {
   if (!wavUri || !wavUri.toLowerCase().endsWith('.wav')) {
@@ -265,9 +270,13 @@ export async function transcribeAudioWithOnDeviceWhisper(
 
     const { promise } = cachedContext.transcribe(
       wavUri,
-      buildWhisperTranscribeOptions(modelId, () => {
-        governor.touch('whisper');
-      })
+      buildWhisperTranscribeOptions(
+        modelId,
+        () => {
+          governor.touch('whisper');
+        },
+        overrides?.prompt
+      )
     );
 
     const result = await promise;

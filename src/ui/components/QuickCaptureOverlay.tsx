@@ -57,6 +57,7 @@ export function QuickCaptureOverlay() {
     service,
     theme,
     privacySettings,
+    vocabularyContextualStrings,
     captureVoiceInBackground,
     refreshAll,
     showToast,
@@ -111,6 +112,8 @@ export function QuickCaptureOverlay() {
   const onDeviceLiveActiveRef = useRef(false);
   const liveTranscriptRef = useRef<string>('');
   const latestVolumeRef = useRef<number>(0.3);
+  const contextualStringsRef = useRef<readonly string[]>(vocabularyContextualStrings);
+  contextualStringsRef.current = vocabularyContextualStrings;
 
   const setCombinedTranscript = useCallback((text: string) => {
     liveTranscriptRef.current = text;
@@ -127,12 +130,14 @@ export function QuickCaptureOverlay() {
   const sessionControllerRef = useRef<VoiceCaptureSessionController | null>(null);
   if (!sessionControllerRef.current) {
     sessionControllerRef.current = new VoiceCaptureSessionController({
-      startSpeechSegment: ({ outputDirectory, outputFileName, callbacks }) =>
+      startSpeechSegment: ({ outputDirectory, outputFileName, contextualStrings, callbacks }) =>
         startLiveOnDeviceSpeech({
           outputDirectory,
           outputFileName,
+          contextualStrings,
           callbacks,
         }),
+      getContextualStrings: () => contextualStringsRef.current,
       getOutputDirectory: getPersistentAudioDirectoryUri,
       mergeWavSegments: mergeWavSegmentFiles,
       deleteTempFiles: deleteTempAudioFiles,

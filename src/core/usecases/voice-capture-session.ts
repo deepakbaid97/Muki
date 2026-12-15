@@ -24,8 +24,10 @@ export interface VoiceCaptureSessionDeps {
   readonly startSpeechSegment: (options: {
     readonly outputDirectory?: string;
     readonly outputFileName: string;
+    readonly contextualStrings?: readonly string[];
     readonly callbacks: LiveOnDeviceSpeechCallbacks;
   }) => Promise<LiveOnDeviceSpeechHandle | null>;
+  readonly getContextualStrings?: () => readonly string[];
   readonly getOutputDirectory?: () => string | undefined;
   readonly mergeWavSegments: (
     segmentUris: readonly string[],
@@ -158,9 +160,11 @@ export class VoiceCaptureSessionController {
     this.lastSegmentStartedAt = this.now();
     this.lastSegmentHadSpeech = false;
 
+    const contextualStrings = this.deps.getContextualStrings?.();
     const handle = await this.deps.startSpeechSegment({
       outputDirectory: outputDir,
       outputFileName: fileName,
+      contextualStrings,
       callbacks: {
         onPartial: (partial) => {
           if (gen !== this.sessionGen || this.state !== 'recording') return;

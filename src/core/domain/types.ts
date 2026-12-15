@@ -45,6 +45,39 @@ export interface ClarificationRequest {
   readonly resolvedValue?: string;
 }
 
+export type LexiconKind = 'person' | 'project' | 'place' | 'term';
+export type LexiconSource = 'entity' | 'learned-edit' | 'manual';
+
+export interface LexiconEntry {
+  readonly id: string;
+  readonly canonical: string;
+  readonly normalizedCanonical: string;
+  readonly kind: LexiconKind;
+  readonly aliases: readonly string[];
+  readonly phoneticKey: string;
+  readonly usageCount: number;
+  readonly source: LexiconSource;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export type NounCorrectionStatus =
+  | 'auto_applied'
+  | 'suggested'
+  | 'accepted'
+  | 'reverted'
+  | 'dismissed';
+
+export interface NounCorrectionRecord {
+  readonly id: string;
+  readonly original: string;
+  readonly corrected: string;
+  readonly canonicalId: string | null;
+  readonly confidence: 'high' | 'medium';
+  readonly status: NounCorrectionStatus;
+  readonly candidates?: readonly string[];
+}
+
 export interface Memory {
   readonly id: string;
   readonly modality: CaptureModality;
@@ -66,6 +99,8 @@ export interface Memory {
   readonly processingOrigin: ProcessingOrigin;
   readonly needsReview: boolean;
   readonly clarifications: readonly ClarificationRequest[];
+  /** Proper-noun auto-corrections and disambiguation suggestions tracked for undo/confirm */
+  readonly nounCorrections?: readonly NounCorrectionRecord[];
   readonly createdAt: string;
   readonly updatedAt: string;
   /** Strictly separates optional sample/onboarding data from real user captures */
@@ -364,4 +399,5 @@ export interface MukiExportBundle {
   readonly people: readonly PersonEntity[];
   readonly projects: readonly ProjectEntity[];
   readonly commitments: readonly CommitmentRecord[];
+  readonly lexiconEntries?: readonly LexiconEntry[];
 }

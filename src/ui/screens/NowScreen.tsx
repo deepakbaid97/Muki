@@ -125,19 +125,27 @@ export function NowScreen() {
     });
   }
 
-  // 3. Quiet Review Pill count (suggested links + unprocessed recordings + clarifications)
+  // 3. Quiet Review Pill count (suggested links + unprocessed recordings + clarifications + noun checks)
   const unprocessedCount = memories.filter(
     (m) => m.processingStatus === 'failed' || m.processingStatus === 'pending'
   ).length;
+  const nounSuggestionCount = memories.reduce(
+    (sum, m) =>
+      sum + (m.nounCorrections ?? []).filter((nc) => nc.status === 'suggested').length,
+    0
+  );
   const clarificationCount = reminders.filter((r) => r.status === 'needs_clarification').length;
-  const reviewCount = suggestedRelations.length + unprocessedCount + clarificationCount;
+  const reviewCount =
+    suggestedRelations.length + unprocessedCount + clarificationCount + nounSuggestionCount;
 
   const reviewPillLabel =
     unprocessedCount > 0
       ? `${unprocessedCount} recording${unprocessedCount === 1 ? '' : 's'} to process`
-      : suggestedRelations.length > 0
-        ? `${suggestedRelations.length} link${suggestedRelations.length === 1 ? '' : 's'} to review`
-        : `${clarificationCount} reminder${clarificationCount === 1 ? '' : 's'} to confirm`;
+      : nounSuggestionCount > 0
+        ? `${nounSuggestionCount} name${nounSuggestionCount === 1 ? '' : 's'} to confirm`
+        : suggestedRelations.length > 0
+          ? `${suggestedRelations.length} link${suggestedRelations.length === 1 ? '' : 's'} to review`
+          : `${clarificationCount} reminder${clarificationCount === 1 ? '' : 's'} to confirm`;
 
   const handleCompleteHero = async () => {
     if (!heroTask) return;
