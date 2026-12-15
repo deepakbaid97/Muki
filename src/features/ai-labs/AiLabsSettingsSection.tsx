@@ -38,6 +38,8 @@ interface Props {
   readonly privacySettings: PrivacySettings;
   readonly onUpdatePrivacy: (patch: Partial<PrivacySettings>) => Promise<void>;
   readonly onToast: (msg: string) => void;
+  /** When true, renders expanded directly inside its dedicated Settings sub-view */
+  readonly embedded?: boolean;
 }
 
 const MODE_OPTIONS: { id: AiLabsEngineMode; label: string }[] = [
@@ -64,6 +66,7 @@ export function AiLabsSettingsSection({
   privacySettings,
   onUpdatePrivacy,
   onToast,
+  embedded = false,
 }: Props) {
   const c = theme.colors;
   const labs: AiLabsConfig = {
@@ -85,7 +88,7 @@ export function AiLabsSettingsSection({
   const [cloudModelDraft, setCloudModelDraft] = useState(labs.cloudLlmModel);
   const [cloudKeyDraft, setCloudKeyDraft] = useState('');
 
-  const [expanded, setExpanded] = useState(labs.enabled);
+  const [expanded, setExpanded] = useState(embedded || labs.enabled);
   const [downloadingId, setDownloadingId] = useState<OnDeviceLlmModelId | null>(null);
   const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -147,31 +150,43 @@ export function AiLabsSettingsSection({
   };
 
   return (
-    <View style={[styles.card, { backgroundColor: c.bg, borderColor: c.border }]}>
-      {/* Collapsible Advanced Drawer Header */}
-      <Pressable
-        accessibilityRole="button"
-        onPress={() => setExpanded((prev) => !prev)}
-        style={styles.rowBetween}
-      >
-        <View style={{ flex: 1, gap: 2 }}>
-          <Text style={[styles.cardTitle, { color: c.textPrimary }]}>
-            Advanced · Experimental AI Labs
-          </Text>
-          <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
-            {labs.enabled
-              ? `Active (${MODE_OPTIONS.find((m) => m.id === labs.mode)?.label ?? labs.mode})`
-              : 'Optional developer sandbox for local GGUF or BYOK classification.'}
-          </Text>
-        </View>
-        <Ionicons
-          name={expanded ? 'chevron-up' : 'chevron-down'}
-          size={18}
-          color={c.textSecondary}
-        />
-      </Pressable>
+    <View
+      style={[
+        styles.card,
+        {
+          backgroundColor: embedded ? c.surface : c.bg,
+          borderColor: c.border,
+          borderRadius: embedded ? 20 : 14,
+          padding: embedded ? 16 : 14,
+        },
+      ]}
+    >
+      {/* Collapsible Advanced Drawer Header (hidden when already in dedicated sub-view) */}
+      {!embedded && (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setExpanded((prev) => !prev)}
+          style={styles.rowBetween}
+        >
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={[styles.cardTitle, { color: c.textPrimary }]}>
+              Advanced · Experimental AI Labs
+            </Text>
+            <Text style={[styles.bodySmall, { color: c.textSecondary }]}>
+              {labs.enabled
+                ? `Active (${MODE_OPTIONS.find((m) => m.id === labs.mode)?.label ?? labs.mode})`
+                : 'Optional developer sandbox for local GGUF or BYOK classification.'}
+            </Text>
+          </View>
+          <Ionicons
+            name={expanded ? 'chevron-up' : 'chevron-down'}
+            size={18}
+            color={c.textSecondary}
+          />
+        </Pressable>
+      )}
 
-      {expanded && (
+      {(embedded || expanded) && (
         <View style={{ gap: 12, marginTop: 4 }}>
           {/* Master Kill-Switch */}
           <View style={styles.rowBetween}>
