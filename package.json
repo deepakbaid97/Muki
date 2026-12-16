@@ -11,6 +11,7 @@
     "expo-asset": "~58.0.21",
     "expo-audio": "~58.0.12",
     "expo-build-properties": "~58.0.12",
+    "expo-device": "~58.0.5",
     "expo-file-system": "~58.0.18",
     "expo-font": "~58.0.12",
     "expo-haptics": "~58.0.8",
@@ -42,12 +43,22 @@
     "pixel": "node scripts/install-pixel.cjs",
     "apk:cloud": "npx eas-cli@latest build --platform android --profile preview",
     "aab:cloud": "npx eas-cli@latest build --platform android --profile production",
+    "aab:local": "node scripts/build-aab-local.cjs",
     "submit:android": "npx eas-cli@latest submit --platform android --profile production",
     "ios": "expo run:ios",
+    "ios:device": "npx eas-cli@latest device:create",
+    "ipa:preview": "npx eas-cli@latest build --platform ios --profile preview",
+    "ipa:cloud": "npx eas-cli@latest build --platform ios --profile production",
+    "submit:ios": "npx eas-cli@latest submit --platform ios --profile production",
+    "ios:release": "npx eas-cli@latest build --platform ios --profile production --auto-submit",
     "web": "expo start --web",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "eval": "node scripts/run-eval.cjs",
+    "eval:baseline": "node scripts/run-eval.cjs --update-baseline",
+    "eval:live": "node scripts/run-eval.cjs --live",
+    "verify": "node scripts/verify.cjs"
   },
   "private": true
 }

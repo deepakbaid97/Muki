@@ -32,6 +32,8 @@ export class RelationSuggester {
     for (const candidate of allMemories) {
       if (candidate.id === target.id) continue;
       if (candidate.isDemoData !== target.isDemoData) continue;
+      // Never suggest linking to transient "(Voice update)" audit shells
+      if (candidate.title.endsWith('(Voice update)')) continue;
       if (blockedPairs.has(this.pairKey(target.id, candidate.id))) continue;
 
       const candTokens = new Set(

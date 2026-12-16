@@ -59,6 +59,10 @@ export async function deleteWhisperModel(): Promise<void> {}
 
 export async function eraseAllWhisperModels(): Promise<void> {}
 
-export async function transcribeAudioWithOnDeviceWhisper(): Promise<null> {
+export async function transcribeAudioWithOnDeviceWhisper(
+  _wavUri?: string,
+  _modelId?: WhisperModelId,
+  _overrides?: { readonly prompt?: string }
+): Promise<null> {
   return null;
 }

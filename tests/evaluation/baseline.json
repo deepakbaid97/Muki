@@ -1,0 +1,37 @@
+{
+  "generatedAt": "2026-12-15T05:02:19.763Z",
+  "extractionCases": 45,
+  "assistantQueries": 25,
+  "extraction": {
+    "categoryAccuracy": 1,
+    "taskPrecision": 1,
+    "taskRecall": 1,
+    "taskF1": 1,
+    "reminderAccuracy": 1,
+    "temporalAccuracy": 1,
+    "clarificationAccuracy": 1,
+    "entityPrecision": 1,
+    "junkTaskRate": 0,
+    "titleCleanliness": 1,
+    "schemaValidity": 1
+  },
+  "extractionBuckets": {
+    "direct_tasks": 1,
+    "time_reminders": 1,
+    "location_reminders": 1,
+    "commitments": 1,
+    "compound_rambles": 1,
+    "living_lists": 1,
+    "ideas_decisions": 1,
+    "facts_reference": 1,
+    "anti_junk_negative": 1
+  },
+  "assistant": {
+    "top1Recall": 0.9474,
+    "top3Recall": 1,
+    "mrr": 0.9649,
+    "trapAbstentionRate": 1,
+    "citationGroundingRate": 1,
+    "recencyAndNegationFidelity": 1
+  }
+}

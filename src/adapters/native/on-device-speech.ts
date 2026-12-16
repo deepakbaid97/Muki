@@ -4,6 +4,7 @@ import type {
   ExpoSpeechRecognitionOptions,
   ExpoSpeechRecognitionResultEvent,
 } from 'expo-speech-recognition';
+import { selectBestSpeechAlternative } from '../../core/engines/lexicon-engine';
 
 export interface LiveOnDeviceSpeechCallbacks {
   readonly onPartial: (transcript: string) => void;
@@ -101,6 +102,11 @@ export async function downloadOfflineSpeechPack(
 export async function startLiveOnDeviceSpeech(options: {
   outputDirectory?: string;
   outputFileName?: string;
+  contextualStrings?: readonly string[];
+  /** Persist recorded WAV audio to disk (default: true). Set false for ephemeral voice search. */
+  persistRecording?: boolean;
+  /** Continuous multi-sentence dictation (default: true). Set false for single-utterance search. */
+  continuous?: boolean;
   callbacks: LiveOnDeviceSpeechCallbacks;
   speechModule?: SpeechModuleLike;
   stopFallbackMs?: number;
@@ -153,9 +159,19 @@ export async function startLiveOnDeviceSpeech(options: {
       options.callbacks.onEnd();
     };
 
+    const contextualTerms = (options.contextualStrings ?? [])
+      .map((s) => s.trim())
+      .filter(Boolean);
+
     subscriptions.push(
       mod.addListener('result', (ev: ExpoSpeechRecognitionResultEvent) => {
-        const best = ev.results?.[0]?.transcript?.trim();
+        const alternatives = (ev.results ?? [])
+          .map((r) => r?.transcript?.trim() ?? '')
+          .filter(Boolean);
+        const best =
+          contextualTerms.length > 0 && alternatives.length > 1
+            ? selectBestSpeechAlternative(alternatives, contextualTerms)
+            : alternatives[0];
         if (!best) return;
         if (ev.isFinal) {
           options.callbacks.onFinal(best);
@@ -206,19 +222,27 @@ export async function startLiveOnDeviceSpeech(options: {
     const startOpts: ExpoSpeechRecognitionOptions = {
       lang: 'en-US',
       interimResults: true,
-      continuous: true,
+      maxAlternatives: 5,
+      continuous: options.continuous ?? true,
       addsPunctuation: true,
       // Strict privacy: force on-device recognition whenever hardware supports it (Pixel Tensor/Android 13+)
       requiresOnDeviceRecognition: mod.supportsOnDeviceRecognition(),
       volumeChangeEventOptions: { enabled: true, intervalMillis: 100 },
       androidAudioFocus: true,
+      ...(contextualTerms.length > 0 ? { contextualStrings: contextualTerms } : {}),
     };
 
-    if (mod.supportsRecording()) {
+    const shouldPersist = options.persistRecording ?? true;
+    if (shouldPersist && mod.supportsRecording()) {
       startOpts.recordingOptions = {
         persist: true,
         outputDirectory: options.outputDirectory,
         outputFileName: options.outputFileName,
+        // On iOS, default recording is 48 kHz Float32 WAV (audioFormat=3), which breaks
+        // PCM WAV stitching (pause/resume) and Whisper's 16 kHz 16-bit PCM expectation.
+        // Android ignores these two fields and already records 16 kHz Int16 PCM WAV.
+        outputSampleRate: 16000,
+        outputEncoding: 'pcmFormatInt16',
       };
     }
 
@@ -284,14 +308,40 @@ export async function startLiveOnDeviceSpeech(options: {
   }
 }
 
+export interface TranscribeAudioFileOptions {
+  /** Recorded audio duration in ms, used to scale hard upper timeout for long notes. */
+  readonly durationMs?: number;
+  /** Personal vocabulary hints passed to Android EXTRA_BIASING_STRINGS / iOS contextualStrings. */
+  readonly contextualStrings?: readonly string[];
+  /** Inactivity watchdog after recognition starts emitting results (default: 8000 ms). */
+  readonly inactivityTimeoutMs?: number;
+  /** Override hard upper bound in ms (default: dynamically scaled from durationMs). */
+  readonly hardTimeoutMs?: number;
+  /** Injectable native module for deterministic unit/regression testing. */
+  readonly speechModule?: SpeechModuleLike;
+}
+
+/**
+ * Computes a safe upper timeout for on-device file speech recognition based on audio duration.
+ * Never truncates long recordings (1-10+ minutes) at a hardcoded 20s wall clock.
+ */
+export function computeFileTranscriptionTimeoutMs(durationMs?: number): number {
+  const safeDuration =
+    typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0
+      ? durationMs
+      : 30_000;
+  return Math.min(10 * 60_000, Math.max(90_000, Math.round(safeDuration * 2.5) + 25_000));
+}
+
 /**
  * Transcribes a previously recorded local audio file directly on the phone's chip
  * using Android 13+/iOS on-device speech recognition (zero PC, zero cloud).
  */
 export async function transcribeAudioFileOnDevice(
-  uri: string
+  uri: string,
+  options?: TranscribeAudioFileOptions
 ): Promise<{ transcript: string; confidence: number } | null> {
-  const mod = getSpeechModule();
+  const mod: SpeechModuleLike | null = options?.speechModule ?? getSpeechModule();
   if (!mod || !uri || uri.startsWith('local://') || uri.startsWith('blob:')) {
     return null;
   }
@@ -301,13 +351,30 @@ export async function transcribeAudioFileOnDevice(
     return null;
   }
 
+  const inactivityMs = options?.inactivityTimeoutMs ?? 8_000;
+  const hardTimeoutMs =
+    options?.hardTimeoutMs ?? computeFileTranscriptionTimeoutMs(options?.durationMs);
+
   return new Promise((resolve) => {
     const chunks: string[] = [];
+    let latestPartial = '';
     let bestConfidence = 0.9;
     let settled = false;
     const subs: { remove: () => void }[] = [];
 
     let idleSettleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const buildJoinedTranscript = (): string => {
+      const parts = [...chunks];
+      const partial = latestPartial.trim();
+      if (partial) {
+        const lastCommitted = parts[parts.length - 1]?.trim().toLowerCase() ?? '';
+        if (partial.toLowerCase() !== lastCommitted) {
+          parts.push(partial);
+        }
+      }
+      return parts.join(' ').replace(/\s+/g, ' ').trim();
+    };
 
     const finish = (result: { transcript: string; confidence: number } | null) => {
       if (settled) return;
@@ -321,19 +388,19 @@ export async function transcribeAudioFileOnDevice(
       resolve(result);
     };
 
-    const armPostFinalSettle = () => {
+    const armInactivityWatchdog = () => {
       if (idleSettleTimer) clearTimeout(idleSettleTimer);
-      // Once Android emits a final segment and goes quiet for 2.2s, stop cleanly
-      // instead of waiting for the 20s hard upper timeout.
+      // Reset on EVERY partial or final recognition event so long multi-sentence
+      // recordings keep streaming continuously, only settling after sustained silence.
       idleSettleTimer = setTimeout(() => {
         try {
           mod.stop();
         } catch {
           // ignore
         }
-        const joined = chunks.join(' ').trim();
+        const joined = buildJoinedTranscript();
         finish(joined ? { transcript: joined, confidence: bestConfidence } : null);
-      }, 2200);
+      }, inactivityMs);
     };
 
     const timer = setTimeout(() => {
@@ -342,32 +409,46 @@ export async function transcribeAudioFileOnDevice(
       } catch {
         // ignore
       }
-      const joined = chunks.join(' ').trim();
+      const joined = buildJoinedTranscript();
       finish(joined ? { transcript: joined, confidence: bestConfidence } : null);
-    }, 20_000);
+    }, hardTimeoutMs);
+
+    const contextualTerms = (options?.contextualStrings ?? [])
+      .map((s) => s.trim())
+      .filter(Boolean);
 
     subs.push(
       mod.addListener('result', (ev: ExpoSpeechRecognitionResultEvent) => {
-        const text = ev.results?.[0]?.transcript?.trim();
-        if (text && ev.isFinal) {
+        const alternatives = (ev.results ?? [])
+          .map((r) => r?.transcript?.trim() ?? '')
+          .filter(Boolean);
+        const text =
+          contextualTerms.length > 0 && alternatives.length > 1
+            ? selectBestSpeechAlternative(alternatives, contextualTerms)
+            : alternatives[0];
+        if (!text) return;
+        if (ev.isFinal) {
           chunks.push(text);
+          latestPartial = '';
           const conf = ev.results?.[0]?.confidence;
           if (typeof conf === 'number' && conf > 0) bestConfidence = conf;
-          armPostFinalSettle();
+        } else {
+          latestPartial = text;
         }
+        armInactivityWatchdog();
       })
     );
 
     subs.push(
       mod.addListener('error', () => {
-        const joined = chunks.join(' ').trim();
+        const joined = buildJoinedTranscript();
         finish(joined ? { transcript: joined, confidence: bestConfidence } : null);
       })
     );
 
     subs.push(
       mod.addListener('end', () => {
-        const joined = chunks.join(' ').trim();
+        const joined = buildJoinedTranscript();
         finish(joined ? { transcript: joined, confidence: bestConfidence } : null);
       })
     );
@@ -375,15 +456,21 @@ export async function transcribeAudioFileOnDevice(
     try {
       mod.start({
         lang: 'en-US',
-        interimResults: false,
+        // Enable interimResults so long utterances reset the inactivity watchdog while decoding
+        // and any trailing un-finalized partial is preserved if recognition ends mid-sentence.
+        interimResults: true,
+        maxAlternatives: 5,
         continuous: true,
         addsPunctuation: true,
         requiresOnDeviceRecognition: mod.supportsOnDeviceRecognition(),
+        ...(contextualTerms.length > 0 ? { contextualStrings: contextualTerms } : {}),
         audioSource: {
           uri,
           sampleRate: 16000,
           audioChannels: 1,
-          chunkDelayMillis: 3,
+          // Match expo-speech-recognition's recommended on-device pacing (15ms per 4KB chunk)
+          // so long WAV files do not overrun Android's ParcelFileDescriptor speech pipe.
+          chunkDelayMillis: 15,
         },
       });
     } catch {

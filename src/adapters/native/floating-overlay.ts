@@ -164,6 +164,45 @@ export async function clearPendingOverlayCaptures(
   }
 }
 
+export const OVERLAY_MIN_VALID_DURATION_MS = 1300;
+export const OVERLAY_MIN_SPEECH_RMS = 0.014;
+export const OVERLAY_PEAK_SPEECH_RMS_BYPASS = 0.022;
+export const OVERLAY_MIN_INTERIOR_SPEECH_FRAMES = 2;
+
+/**
+ * Pure mirror of MukiWavRecorder's accidental-tap & silence guard so both native
+ * Android recording and JS capture ingestion enforce identical filtering rules.
+ */
+export function evaluateOverlayRecording(input: {
+  readonly durationMs: number;
+  readonly rmsFrames?: readonly number[];
+}): { readonly keep: boolean; readonly reason: 'ok' | 'too-short' | 'no-speech' } {
+  if (!Number.isFinite(input.durationMs) || input.durationMs < OVERLAY_MIN_VALID_DURATION_MS) {
+    return { keep: false, reason: 'too-short' };
+  }
+  const frames = input.rmsFrames;
+  if (frames && frames.length > 0) {
+    const startIdx = Math.min(2, frames.length);
+    const endIdx = Math.max(startIdx, frames.length - 1);
+    const interior = frames.slice(startIdx, endIdx);
+    if (interior.length > 0) {
+      let speechFrames = 0;
+      let peak = 0;
+      for (const rms of interior) {
+        if (rms >= OVERLAY_MIN_SPEECH_RMS) speechFrames += 1;
+        if (rms > peak) peak = rms;
+      }
+      if (
+        speechFrames < OVERLAY_MIN_INTERIOR_SPEECH_FRAMES &&
+        peak < OVERLAY_PEAK_SPEECH_RMS_BYPASS
+      ) {
+        return { keep: false, reason: 'no-speech' };
+      }
+    }
+  }
+  return { keep: true, reason: 'ok' };
+}
+
 /**
  * Safely drains all durable pending captures recorded while Muki was backgrounded or closed,
  * deduplicating against an in-memory processed Set so live events and AppState resumes

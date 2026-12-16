@@ -58,6 +58,8 @@ interface LlamaRnModuleLike {
   initLlama(options: {
     model: string;
     n_ctx?: number;
+    n_batch?: number;
+    n_parallel?: number;
     n_threads?: number;
     n_gpu_layers?: number;
   }): Promise<LlamaContextLike>;
@@ -219,21 +221,25 @@ export async function classifyWithOnDeviceLlm(
   const llama = loadLlamaRn();
   if (!llama || !isLabsModelDownloaded(modelId)) return null;
 
+  let busyAcquired = false;
   try {
     const file = getModelFile(modelId);
     await nativeModelGovernor.acquire('llm', releaseCachedLabsLlm);
+    nativeModelGovernor.beginBusy('llm');
+    busyAcquired = true;
     if (!cachedCtx || cachedId !== modelId) {
       await releaseCachedLabsLlm();
       cachedCtx = await llama.initLlama({
         model: file.uri,
         n_ctx: 1024,
+        n_batch: 512,
+        n_parallel: 1,
         n_threads: 4,
         n_gpu_layers: 0,
       });
       cachedId = modelId;
     }
 
-    nativeModelGovernor.touch('llm');
     const res = await cachedCtx.completion({
       messages: [
         {
@@ -246,10 +252,13 @@ export async function classifyWithOnDeviceLlm(
       temperature: 0.1,
       response_format: { type: 'json_object' },
     });
-    nativeModelGovernor.touch('llm');
 
     return parseValidatedLlmJson(res.content || res.text || '');
   } catch {
     return null;
+  } finally {
+    if (busyAcquired) {
+      nativeModelGovernor.endBusy('llm');
+    }
   }
 }

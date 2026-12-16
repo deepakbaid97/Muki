@@ -9,21 +9,31 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "bundleIdentifier": "app.muki.assistant",
-      "supportsTablet": true,
+      "supportsTablet": false,
       "infoPlist": {
-        "NSMicrophoneUsageDescription": "Muki records voice notes only when you explicitly start voice capture. Your audio stays on your device."
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSMicrophoneUsageDescription": "Muki uses the microphone only when you explicitly capture a voice thought.",
+        "NSSpeechRecognitionUsageDescription": "Muki transcribes your voice thoughts privately on your device."
+      },
+      "privacyManifests": {
+        "NSPrivacyTracking": false,
+        "NSPrivacyTrackingDomains": [],
+        "NSPrivacyCollectedDataTypes": []
       }
     },
     "android": {
       "package": "app.muki.assistant",
-      "versionCode": 1,
       "adaptiveIcon": {
         "backgroundColor": "#FCF9F0",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS"
+      ]
     },
     "web": {
       "bundler": "metro",
@@ -55,9 +65,11 @@
         }
       ],
       "./plugins/withWindowsCmakeFix.cjs",
+      "./plugins/withLocalReleaseSigning.cjs",
       "./plugins/withPixelQuickCapture.cjs",
       "./plugins/withFloatingVoiceOverlay.cjs",
       "./plugins/withAndroidPrivacyManifest.cjs",
+      "./plugins/withAndroidSizeOptimization.cjs",
       "llama.rn",
       [
         "expo-splash-screen",
@@ -81,13 +93,17 @@
             "enableShrinkResourcesInReleaseBuilds": true,
             "gifEnabled": false,
             "buildArchs": [
-              "arm64-v8a",
-              "x86_64"
+              "arm64-v8a"
             ],
-            "extraProguardRules": "-keep class com.rnllama.** { *; }\n-keep class com.rnwhisper.** { *; }\n-keep class app.muki.assistant.MukiFloatingOverlayModule { *; }\n-keep class app.muki.assistant.MukiFloatingOverlayPackage { *; }\n-keep class app.muki.assistant.MukiFloatingOverlayService { *; }\n-keep class app.muki.assistant.MukiFloatingBadgeTileService { *; }\n-keep class app.muki.assistant.MukiCaptureTileService { *; }\n-keep class app.muki.assistant.MukiWavRecorder { *; }"
+            "extraProguardRules": "-keep class com.rnllama.** { *; }\n-keep class com.rnwhisper.** { *; }\n-keep class app.muki.assistant.MukiFloatingOverlayModule { *; }\n-keep class app.muki.assistant.MukiFloatingOverlayPackage { *; }\n-keep class app.muki.assistant.MukiFloatingOverlayService { *; }\n-keep class app.muki.assistant.MukiMascotBadgeView { *; }\n-keep class app.muki.assistant.MukiFloatingBadgeTileService { *; }\n-keep class app.muki.assistant.MukiCaptureTileService { *; }\n-keep class app.muki.assistant.MukiWavRecorder { *; }"
           }
         }
       ]
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "27aebdda-083a-4012-a303-56280c6121f0"
+      }
+    }
   }
 }

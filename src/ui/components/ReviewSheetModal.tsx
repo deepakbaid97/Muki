@@ -31,11 +31,27 @@ export function ReviewSheetModal() {
     (m) => m.processingStatus === 'failed' || m.processingStatus === 'pending'
   );
   const clarifications = reminders.filter((r) => r.status === 'needs_clarification');
+  const nounSuggestions = memories.flatMap((m) =>
+    (m.nounCorrections ?? [])
+      .filter((nc) => nc.status === 'suggested')
+      .map((nc) => ({ memory: m, correction: nc }))
+  );
 
   const handleReviewRelation = async (relId: string, decision: 'accepted' | 'rejected') => {
     await service.reviewRelation(relId, decision);
     await refreshAll();
     showToast(decision === 'accepted' ? 'Linked' : 'Dismissed');
+  };
+
+  const handleResolveNoun = async (
+    memoryId: string,
+    correctionId: string,
+    decision: 'accept' | 'dismiss',
+    canonical?: string
+  ) => {
+    await service.resolveNounCorrection(memoryId, correctionId, decision, canonical);
+    await refreshAll();
+    showToast(decision === 'accept' ? `Learned "${canonical ?? ''}"` : 'Kept original spelling');
   };
 
   const handleDismissReminder = async (reminderId: string) => {
@@ -93,6 +109,47 @@ export function ReviewSheetModal() {
                 <Ionicons name="chevron-forward" size={16} color={c.textMuted} />
               </Pressable>
             ))}
+
+            {nounSuggestions.map(({ memory, correction }) => {
+              const target = correction.candidates?.[0] ?? correction.corrected;
+              return (
+                <View
+                  key={`${memory.id}_${correction.id}`}
+                  style={[styles.rowCard, { backgroundColor: c.bg, borderColor: c.border }]}
+                >
+                  <Ionicons name="text-outline" size={18} color={c.accent} />
+                  <View style={{ flex: 1 }}>
+                    <Text
+                      style={[styles.rowTitle, { color: c.textPrimary, fontFamily: f.sansMedium }]}
+                    >
+                      “{correction.original}” → “{target}”?
+                    </Text>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.rowSub, { color: c.textSecondary, fontFamily: f.sansRegular }]}
+                    >
+                      In “{memory.title}”
+                    </Text>
+                  </View>
+                  <View style={styles.actions}>
+                    <Pressable
+                      onPress={() =>
+                        handleResolveNoun(memory.id, correction.id, 'accept', target)
+                      }
+                      style={[styles.circleBtn, { backgroundColor: c.successSoft }]}
+                    >
+                      <Ionicons name="checkmark" size={16} color={c.success} />
+                    </Pressable>
+                    <Pressable
+                      onPress={() => handleResolveNoun(memory.id, correction.id, 'dismiss')}
+                      style={[styles.circleBtn, { backgroundColor: c.surfaceElevated }]}
+                    >
+                      <Ionicons name="close" size={16} color={c.textSecondary} />
+                    </Pressable>
+                  </View>
+                </View>
+              );
+            })}
 
             {clarifications.map((rem) => (
               <View
@@ -157,6 +214,7 @@ export function ReviewSheetModal() {
             })}
 
             {unprocessed.length === 0 &&
+              nounSuggestions.length === 0 &&
               clarifications.length === 0 &&
               suggestedRelations.length === 0 && (
                 <Text style={[styles.empty, { color: c.textMuted, fontFamily: f.sansRegular }]}>

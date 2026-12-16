@@ -5,6 +5,7 @@ import * as Haptics from 'expo-haptics';
 import {
   acknowledgePendingOverlayCapture,
   drainPendingOverlayCaptures,
+  evaluateOverlayRecording,
   FloatingOverlayState,
   getFloatingOverlayState,
   PendingOverlayCapture,
@@ -17,6 +18,7 @@ import {
   CommitmentRecord,
   DailyPlanProposal,
   DEFAULT_PRIVACY_SETTINGS,
+  LexiconEntry,
   Memory,
   MemoryRelation,
   PersonEntity,
@@ -27,7 +29,9 @@ import {
   TaskItem,
   WeeklyOverview,
 } from '../../core/domain/types';
-import { MukiService, VoiceCaptureInput } from '../../core/usecases/muki-service';
+import { buildContextualStrings } from '../../core/engines/lexicon-engine';
+import { CaptureOutcome, MukiService, VoiceCaptureInput } from '../../core/usecases/muki-service';
+import { shouldShowOnboarding } from '../../core/usecases/onboarding-flow';
 import { DARK_THEME, LIGHT_THEME, MukiTheme } from '../theme/tokens';
 
 export type ActiveTab = 'now' | 'vault' | 'week';
@@ -49,6 +53,9 @@ interface MukiContextValue {
   readonly setReviewSheetOpen: (open: boolean) => void;
   readonly settingsOpen: boolean;
   readonly setSettingsOpen: (open: boolean) => void;
+  readonly onboardingOpen: boolean;
+  readonly replayOnboarding: () => void;
+  readonly closeOnboarding: () => void;
   readonly toastMessage: string | null;
   readonly showToast: (msg: string) => void;
 
@@ -60,6 +67,8 @@ interface MukiContextValue {
   readonly people: readonly PersonEntity[];
   readonly projects: readonly ProjectEntity[];
   readonly commitments: readonly CommitmentRecord[];
+  readonly lexiconEntries: readonly LexiconEntry[];
+  readonly vocabularyContextualStrings: readonly string[];
   readonly suggestedRelations: readonly MemoryRelation[];
   readonly privacySettings: PrivacySettings;
   readonly dailyPlan: DailyPlanProposal | null;
@@ -70,6 +79,10 @@ interface MukiContextValue {
   readonly sendAssistantQuestion: (question: string) => Promise<AssistantMessage | null>;
   readonly clearAssistantHistory: () => void;
   readonly captureVoiceInBackground: (input: VoiceCaptureInput) => Promise<void>;
+  readonly regenerateMemoryInBackground: (
+    memoryId: string,
+    options?: { readonly retranscribe?: boolean }
+  ) => Promise<CaptureOutcome>;
   readonly overlayState: FloatingOverlayState;
   readonly refreshOverlayState: () => Promise<FloatingOverlayState>;
   readonly refreshAll: () => Promise<void>;
@@ -92,6 +105,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
   const [selectedMemoryId, setSelectedMemoryId] = useState<string | null>(null);
   const [reviewSheetOpen, setReviewSheetOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Serializes background Whisper + on-device LLM jobs so back-to-back captures
@@ -114,6 +128,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
   const [people, setPeople] = useState<readonly PersonEntity[]>([]);
   const [projects, setProjects] = useState<readonly ProjectEntity[]>([]);
   const [commitments, setCommitments] = useState<readonly CommitmentRecord[]>([]);
+  const [lexiconEntries, setLexiconEntries] = useState<readonly LexiconEntry[]>([]);
   const [suggestedRelations, setSuggestedRelations] = useState<readonly MemoryRelation[]>([]);
   const [privacySettings, setPrivacySettings] = useState<PrivacySettings>(DEFAULT_PRIVACY_SETTINGS);
   const [availableMinutes, setAvailableMinutes] = useState(180);
@@ -137,6 +152,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       ppls,
       prjs,
       cmts,
+      lex,
       rels,
       plan,
       weekly,
@@ -149,6 +165,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       service.listPeople(),
       service.listProjects(),
       service.listCommitments(),
+      service.listLexiconEntries(),
       service.listSuggestedRelations(),
       service.getDailyPlan(availableMinutes),
       service.getWeeklyOverview(),
@@ -161,6 +178,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
     setPeople(ppls);
     setProjects(prjs);
     setCommitments(cmts);
+    setLexiconEntries(lex);
     setSuggestedRelations(rels);
     setDailyPlan(plan);
     setWeeklyOverview(weekly);
@@ -171,13 +189,39 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       await service.initialize();
       if (!active) return;
+      const [settings, allMems] = await Promise.all([
+        service.getPrivacySettings(),
+        service.listMemories({ includeDemo: true }),
+      ]);
+      if (!active) return;
+      const showIntro = shouldShowOnboarding({
+        hasCompletedOnboarding: Boolean(settings.hasCompletedOnboarding),
+        existingMemoryCount: allMems.length,
+      });
+      // Silently mark upgraders with existing memories as onboarded
+      if (!settings.hasCompletedOnboarding && allMems.length > 0) {
+        await service.updatePrivacySettings({ hasCompletedOnboarding: true }).catch(() => {});
+      }
+      if (!active) return;
       await refreshAll();
-      if (active) setReady(true);
+      if (active) {
+        setOnboardingOpen(showIntro);
+        setReady(true);
+      }
     })();
     return () => {
       active = false;
     };
   }, [service, refreshAll]);
+
+  const replayOnboarding = useCallback(() => {
+    setSettingsOpen(false);
+    setOnboardingOpen(true);
+  }, []);
+
+  const closeOnboarding = useCallback(() => {
+    setOnboardingOpen(false);
+  }, []);
 
   useEffect(() => {
     if (!ready) return;
@@ -203,8 +247,10 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       const parsed = Linking.parse(url);
       if (parsed.path === 'capture' || parsed.hostname === 'capture') {
         const mode = parsed.queryParams?.mode === 'text' ? 'text' : 'voice';
+        setOnboardingOpen(false);
         openCapture(mode);
       } else if (parsed.path === 'overlay-setup' || parsed.hostname === 'overlay-setup') {
+        setOnboardingOpen(false);
         setSettingsOpen(true);
         showToast('Enable Floating Voice Badge permissions below');
       }
@@ -293,6 +339,43 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
     [service, refreshAll, showToast]
   );
 
+  const regenerateMemoryInBackground = useCallback(
+    async (
+      memoryId: string,
+      options?: { readonly retranscribe?: boolean }
+    ): Promise<CaptureOutcome> => {
+      const job = backgroundQueueRef.current
+        .catch(() => {})
+        .then(async () => {
+          try {
+            const outcome = await service.regenerateMemory(memoryId, options);
+            await refreshAll();
+            if (Platform.OS !== 'web') {
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+            }
+            const catLabel =
+              outcome.memory.category.charAt(0).toUpperCase() +
+              outcome.memory.category.slice(1);
+            showToast(`Regenerated · ${catLabel}`);
+            return outcome;
+          } catch (err) {
+            await refreshAll().catch(() => {});
+            const message =
+              err instanceof Error ? err.message : 'Could not regenerate note right now.';
+            showToast(message);
+            throw err;
+          }
+        });
+
+      backgroundQueueRef.current = job.then(
+        () => undefined,
+        () => undefined
+      );
+      return job;
+    },
+    [service, refreshAll, showToast]
+  );
+
   const refreshOverlayState = useCallback(async (): Promise<FloatingOverlayState> => {
     const next = await getFloatingOverlayState();
     setOverlayState(next);
@@ -301,6 +384,11 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
 
   const ingestOverlayCapture = useCallback(
     async (capture: PendingOverlayCapture) => {
+      // Defense-in-depth accidental tap guard: ignore ultra-short clips (< 1.3s)
+      const verdict = evaluateOverlayRecording({ durationMs: capture.durationMs || 0 });
+      if (!verdict.keep) {
+        return;
+      }
       await captureVoiceInBackground({
         uri: capture.uri,
         mimeType: capture.mimeType || 'audio/wav',
@@ -363,6 +451,15 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
 
     const appStateSub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
+        service
+          .reconcileRecurringReminders()
+          .then((changed) => {
+            if (changed > 0) {
+              return refreshAll();
+            }
+            return undefined;
+          })
+          .catch(() => {});
         refreshOverlayState().catch(() => {});
         drainOverlayQueue().catch(() => {});
       }
@@ -379,6 +476,17 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
     if (privacySettings.themePreference === 'light') return LIGHT_THEME;
     return systemScheme === 'dark' ? DARK_THEME : LIGHT_THEME;
   }, [privacySettings.themePreference, systemScheme]);
+
+  const vocabularyContextualStrings = useMemo(
+    () =>
+      buildContextualStrings({
+        lexiconEntries,
+        people,
+        projects,
+        places,
+      }),
+    [lexiconEntries, people, projects, places]
+  );
 
   const value = useMemo<MukiContextValue>(
     () => ({
@@ -398,6 +506,9 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       setReviewSheetOpen,
       settingsOpen,
       setSettingsOpen,
+      onboardingOpen,
+      replayOnboarding,
+      closeOnboarding,
       toastMessage,
       showToast,
       memories,
@@ -407,6 +518,8 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       people,
       projects,
       commitments,
+      lexiconEntries,
+      vocabularyContextualStrings,
       suggestedRelations,
       privacySettings,
       dailyPlan,
@@ -417,6 +530,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       sendAssistantQuestion,
       clearAssistantHistory,
       captureVoiceInBackground,
+      regenerateMemoryInBackground,
       overlayState,
       refreshOverlayState,
       refreshAll,
@@ -433,6 +547,9 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       selectedMemoryId,
       reviewSheetOpen,
       settingsOpen,
+      onboardingOpen,
+      replayOnboarding,
+      closeOnboarding,
       toastMessage,
       showToast,
       memories,
@@ -442,6 +559,8 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       people,
       projects,
       commitments,
+      lexiconEntries,
+      vocabularyContextualStrings,
       suggestedRelations,
       privacySettings,
       dailyPlan,
@@ -451,6 +570,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       sendAssistantQuestion,
       clearAssistantHistory,
       captureVoiceInBackground,
+      regenerateMemoryInBackground,
       overlayState,
       refreshOverlayState,
       refreshAll,

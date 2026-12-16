@@ -343,14 +343,22 @@ export class GroundedAssistantEngine {
       });
     }
 
-    // 3. Living List Query ("What's on my grocery list?", "Show my shopping list")
+    // 3. Living List Query ("What's on my grocery list?", "What's left on my shopping list?")
     const listMatch = q.match(
-      /\b(?:what(?:'s|s|\s+is)\s+on|show(?:\s+me)?|check|read)\s+(?:my\s+|the\s+)?([a-z0-9][a-z0-9\s-]{1,30}?)\s+list\b/i
+      /\b(?:what(?:'s|s|\s+is)\s+(?:on|left\s+on)|show(?:\s+me)?|check|read)\s+(?:my\s+|the\s+)?([a-z0-9][a-z0-9\s-]{1,30}?)\s+list\b/i
     );
     if (listMatch) {
       const targetListTitle = `${listMatch[1]!.trim().toLowerCase()} list`;
       const listMem = ctx.memories.find(
-        (m) => m.title.toLowerCase() === targetListTitle || m.title.toLowerCase().includes(targetListTitle)
+        (m) =>
+          m.title.toLowerCase() === targetListTitle ||
+          m.title.toLowerCase().includes(targetListTitle) ||
+          (m.widgets ?? []).some(
+            (w) =>
+              !w.dismissed &&
+              w.type === 'checklist' &&
+              w.data.listName.toLowerCase().includes(targetListTitle)
+          )
       );
       if (!listMem) {
         return this.makeReply(id, ctx.now, {
@@ -361,6 +369,33 @@ export class GroundedAssistantEngine {
           insufficientEvidence: true,
         });
       }
+
+      const checklistWidget = (listMem.widgets ?? []).find(
+        (w) => !w.dismissed && w.type === 'checklist'
+      );
+      if (checklistWidget && checklistWidget.type === 'checklist') {
+        const remaining = checklistWidget.data.items.filter((it) => !it.checked);
+        const checkedCount = checklistWidget.data.items.length - remaining.length;
+        if (remaining.length === 0) {
+          return this.makeReply(id, ctx.now, {
+            text: `Everything on your ${checklistWidget.data.listName} is checked off (${checkedCount} done).`,
+            confirmedFacts: [`All ${checkedCount} items checked off on ${checklistWidget.data.listName}.`],
+            inferredInsights: [],
+            citations: [this.toCitation(listMem, 'confirmed')],
+            insufficientEvidence: false,
+          });
+        }
+        const bulletLines = remaining.map((it) => `• ${it.text}`);
+        const doneSuffix = checkedCount > 0 ? ` (${checkedCount} already checked off)` : '';
+        return this.makeReply(id, ctx.now, {
+          text: `On your ${checklistWidget.data.listName}${doneSuffix}:\n${bulletLines.join('\n')}`,
+          confirmedFacts: remaining.map((it) => `• ${it.text}`),
+          inferredInsights: [],
+          citations: [this.toCitation(listMem, 'confirmed')],
+          insufficientEvidence: false,
+        });
+      }
+
       return this.makeReply(id, ctx.now, {
         text: `On your ${listMem.title}:\n${listMem.content}`,
         confirmedFacts: listMem.content

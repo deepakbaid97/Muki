@@ -17,11 +17,21 @@ npx expo install <package>  # ALWAYS use instead of npm/yarn/pnpm/bun add — re
 npx expo start              # start the dev server
 npx expo lint               # lint
 npx tsc --noEmit            # typecheck
+npm run verify              # full quality gate (typecheck + unit, security, acceptance & regression tests)
 npx expo-doctor             # diagnose dependency and config issues
 npx expo install --fix      # fix incompatible package versions
 ```
 
-Run lint and typecheck before declaring any task done.
+Run `npm run verify` before declaring any task done.
+
+## Regression Prevention Protocol
+
+To ensure new changes never silently break existing app flows:
+
+1. **Keep stateful logic out of React components.** Put multi-step flows (recording, pause/resume, transcription, syncing, queueing) in headless, dependency-injected controllers under `src/core/` or `src/adapters/` so Vitest can exercise every state transition and race condition directly.
+2. **Every bug fix requires a regression test.** Whenever fixing a user-reported bug, add a targeted test in `tests/regression/` reproducing the exact failure before finalizing. Never delete or weaken an existing regression test without user approval.
+3. **Gate every change and native build with `npm run verify`.** `scripts/install-pixel.cjs` and `scripts/build-aab-local.cjs` run `scripts/verify.cjs` automatically before compiling Android builds.
+4. **Protect native/JS contracts.** Native adapters (`whisper-on-device.ts`, `on-device-speech.ts`, `floating-overlay.ts`, `on-device-embeddings.ts`) must expose injectable seams for unit tests and guard long-running native operations with `ModelResourceGovernor` busy leases (`beginBusy`/`endBusy`).
 
 ## Navigation & Routing
 

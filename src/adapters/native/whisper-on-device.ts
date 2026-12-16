@@ -1,6 +1,7 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 import { WhisperModelId } from '../../core/domain/types';
+import { NativeModelLeaseManager } from '../../core/ports/interfaces';
 import { nativeModelGovernor } from './model-resource-governor';
 
 export interface WhisperModelSpec {
@@ -64,23 +65,27 @@ function getModelFile(id: WhisperModelId): File {
   return new File(getModelsDir(), spec.filename);
 }
 
-interface WhisperContextLike {
+export interface WhisperTranscribeOptionsLike {
+  language?: string;
+  maxThreads?: number;
+  temperature?: number;
+  temperatureInc?: number;
+  beamSize?: number;
+  bestOf?: number;
+  tokenTimestamps?: boolean;
+  prompt?: string;
+  onProgress?: (progress: number) => void;
+}
+
+export interface WhisperContextLike {
   transcribe(
     filePath: string,
-    options?: {
-      language?: string;
-      maxThreads?: number;
-      temperature?: number;
-      temperatureInc?: number;
-      beamSize?: number;
-      bestOf?: number;
-      tokenTimestamps?: boolean;
-    }
-  ): { promise: Promise<{ result?: string }> };
+    options?: WhisperTranscribeOptionsLike
+  ): { promise: Promise<{ result?: string; isAborted?: boolean }> };
   release(): Promise<void>;
 }
 
-interface WhisperRnModuleLike {
+export interface WhisperRnModuleLike {
   initWhisper(options: { filePath: string }): Promise<WhisperContextLike>;
 }
 
@@ -200,45 +205,86 @@ function cleanWhisperTranscript(raw: string): string {
     .trim();
 }
 
+export function buildWhisperTranscribeOptions(
+  modelId: WhisperModelId,
+  onProgress?: (progress: number) => void,
+  prompt?: string
+): WhisperTranscribeOptionsLike {
+  const spec = getWhisperModelSpec(modelId);
+  const trimmedPrompt = prompt?.trim();
+  return {
+    language: spec.language,
+    maxThreads: 4,
+    temperature: 0.0,
+    // Keep whisper.cpp's default temperature fallback (0.2) so difficult 30-second windows
+    // recover instead of stalling or dropping the remainder of long recordings.
+    temperatureInc: 0.2,
+    // Omit beamSize so whisper.cpp uses fast greedy decoding instead of beam search overhead.
+    bestOf: 1,
+    tokenTimestamps: false,
+    ...(trimmedPrompt ? { prompt: trimmedPrompt } : {}),
+    onProgress,
+  };
+}
+
 export async function transcribeAudioWithOnDeviceWhisper(
   wavUri: string,
-  modelId: WhisperModelId
+  modelId: WhisperModelId,
+  overrides?: {
+    readonly whisperModule?: WhisperRnModuleLike | null;
+    readonly modelFileUri?: string | null;
+    readonly governor?: NativeModelLeaseManager;
+    readonly prompt?: string;
+  }
 ): Promise<{ transcript: string; confidence: number } | null> {
   if (!wavUri || !wavUri.toLowerCase().endsWith('.wav')) {
     return null;
   }
-  const whisper = loadWhisperRn();
+  const whisper = overrides?.whisperModule !== undefined ? overrides.whisperModule : loadWhisperRn();
   if (!whisper) return null;
-  if (!isWhisperModelDownloaded(modelId)) return null;
+
+  let resolvedModelUri: string | null;
+  if (overrides?.modelFileUri !== undefined) {
+    resolvedModelUri = overrides.modelFileUri;
+  } else {
+    if (!isWhisperModelDownloaded(modelId)) return null;
+    resolvedModelUri = getModelFile(modelId).uri;
+  }
+  if (!resolvedModelUri) return null;
+
+  const governor = overrides?.governor ?? nativeModelGovernor;
+  let busyAcquired = false;
 
   try {
-    const spec = getWhisperModelSpec(modelId);
-    const modelFile = getModelFile(modelId);
-
-    await nativeModelGovernor.acquire('whisper', releaseCachedWhisperContext);
+    await governor.acquire('whisper', releaseCachedWhisperContext);
+    governor.beginBusy?.('whisper');
+    busyAcquired = true;
 
     if (!cachedContext || cachedModelId !== modelId) {
       await releaseCachedWhisperContext();
       cachedContext = await whisper.initWhisper({
-        filePath: modelFile.uri,
+        filePath: resolvedModelUri,
       });
       cachedModelId = modelId;
     }
 
-    nativeModelGovernor.touch('whisper');
-    const { promise } = cachedContext.transcribe(wavUri, {
-      language: spec.language,
-      maxThreads: 4,
-      temperature: 0.0,
-      temperatureInc: 0.0,
-      beamSize: 1,
-      bestOf: 1,
-      tokenTimestamps: false,
-    });
+    const { promise } = cachedContext.transcribe(
+      wavUri,
+      buildWhisperTranscribeOptions(
+        modelId,
+        () => {
+          governor.touch('whisper');
+        },
+        overrides?.prompt
+      )
+    );
 
     const result = await promise;
-    nativeModelGovernor.touch('whisper');
-    const cleaned = cleanWhisperTranscript(result.result ?? '');
+    // Never silently accept an aborted / truncated transcription result.
+    if (result?.isAborted) {
+      return null;
+    }
+    const cleaned = cleanWhisperTranscript(result?.result ?? '');
     if (!cleaned) return null;
 
     return {
@@ -247,5 +293,9 @@ export async function transcribeAudioWithOnDeviceWhisper(
     };
   } catch {
     return null;
+  } finally {
+    if (busyAcquired) {
+      governor.endBusy?.('whisper');
+    }
   }
 }

@@ -18,6 +18,7 @@ import {
 } from '@expo-google-fonts/plus-jakarta-sans';
 import { ActiveTab, MukiProvider, useMuki } from './src/ui/context/MukiContext';
 import { NowScreen } from './src/ui/screens/NowScreen';
+import { OnboardingScreen } from './src/ui/screens/OnboardingScreen';
 import { VaultScreen } from './src/ui/screens/VaultScreen';
 import { WeekScreen } from './src/ui/screens/WeekScreen';
 import { QuickCaptureOverlay } from './src/ui/components/QuickCaptureOverlay';
@@ -54,6 +55,9 @@ function MukiShell({ fontsReady }: { readonly fontsReady: boolean }) {
     activeTab,
     setActiveTab,
     openCapture,
+    onboardingOpen,
+    closeOnboarding,
+    showToast,
     toastMessage,
   } = useMuki();
   const insets = useSafeAreaInsets();
@@ -68,7 +72,7 @@ function MukiShell({ fontsReady }: { readonly fontsReady: boolean }) {
 
   // Android hardware back button: return calmly to Now from secondary tabs before exiting
   useEffect(() => {
-    if (Platform.OS !== 'android') return;
+    if (Platform.OS !== 'android' || onboardingOpen) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (activeTab !== 'now') {
         setActiveTab('now');
@@ -77,7 +81,7 @@ function MukiShell({ fontsReady }: { readonly fontsReady: boolean }) {
       return false;
     });
     return () => sub.remove();
-  }, [activeTab, setActiveTab]);
+  }, [activeTab, setActiveTab, onboardingOpen]);
 
   const c = theme.colors;
   const f = theme.fonts;
@@ -86,7 +90,44 @@ function MukiShell({ fontsReady }: { readonly fontsReady: boolean }) {
     <SafeAreaView style={[styles.root, { backgroundColor: c.bg }]}>
       <StatusBar style={theme.isDark ? 'light' : 'dark'} />
 
-      {ready && (
+      {ready && onboardingOpen && (
+        <>
+          <OnboardingScreen
+            onFinish={(reason) => {
+              closeOnboarding();
+              setActiveTab('now');
+              if (reason === 'completed-samples') {
+                showToast('Sample memories ready to explore');
+              } else if (reason === 'completed-capture') {
+                showToast('Welcome to Muki');
+              }
+            }}
+          />
+
+          {/* Quiet Toast above onboarding */}
+          {toastMessage && (
+            <View
+              pointerEvents="none"
+              style={[
+                styles.toast,
+                {
+                  backgroundColor: c.textPrimary,
+                  bottom: Math.max(insets.bottom, 16) + 84,
+                },
+              ]}
+            >
+              <Text style={[styles.toastText, { color: c.bg, fontFamily: f.sansMedium }]}>
+                {toastMessage}
+              </Text>
+            </View>
+          )}
+
+          {/* Keep QuickCaptureOverlay mounted so Screen 5 uses the real voice/text capture pipeline */}
+          <QuickCaptureOverlay />
+        </>
+      )}
+
+      {ready && !onboardingOpen && (
         <>
           {/* Main Content */}
           <View style={{ flex: 1 }}>

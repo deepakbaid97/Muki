@@ -46,11 +46,15 @@ const ClarificationSchema = z.object({
   resolvedValue: z.string().optional(),
 });
 
+const RecurrenceSchema = z.enum(['none', 'daily', 'weekdays', 'weekly', 'biweekly', 'monthly']);
+
 const TaskDraftSchema = z.object({
   title: z.string().min(1).max(240),
   description: z.string().max(2000),
   priority: z.enum(['low', 'medium', 'high', 'urgent']),
   dueDate: z.string().nullable(),
+  recurrence: RecurrenceSchema.optional(),
+  recurrenceAnchorDay: z.number().int().min(1).max(31).optional(),
   estimatedMinutes: z.number().int().min(5).max(1440),
   personName: z.string().nullable(),
   projectName: z.string().nullable(),
@@ -60,11 +64,14 @@ const ReminderDraftSchema = z.object({
   title: z.string().min(1).max(240),
   triggerType: z.enum(['time', 'location']),
   triggerAt: z.string().nullable(),
-  recurrence: z.enum(['none', 'daily', 'weekly', 'monthly']),
+  recurrence: RecurrenceSchema,
+  recurrenceAnchorDay: z.number().int().min(1).max(31).optional(),
+  isRelativeTimer: z.boolean().optional(),
   locationEvent: z.enum(['arrive', 'leave']).nullable(),
   placeLabel: z.string().nullable(),
   needsClarification: z.boolean(),
   clarificationPrompt: z.string().nullable(),
+  linkedTaskIndex: z.number().int().min(0).optional(),
 });
 
 const CommitmentDraftSchema = z.object({
@@ -76,6 +83,12 @@ const CommitmentDraftSchema = z.object({
 const ListAdditionDraftSchema = z.object({
   listName: z.string().min(1).max(100),
   items: z.array(z.string().min(1).max(160)).min(1).max(30),
+});
+
+const ListMutationDraftSchema = z.object({
+  listName: z.string().min(1).max(100).nullable(),
+  items: z.array(z.string().min(1).max(160)).min(1).max(30),
+  action: z.enum(['check', 'remove']),
 });
 
 const ExtractionResultSchema = z.object({
@@ -91,6 +104,7 @@ const ExtractionResultSchema = z.object({
   commitments: z.array(CommitmentDraftSchema).max(20),
   clarifications: z.array(ClarificationSchema).max(10),
   listAddition: ListAdditionDraftSchema.optional(),
+  listMutation: ListMutationDraftSchema.optional(),
   origin: OriginSchema,
 });
 
@@ -119,6 +133,7 @@ const ExportBundleSchema = z.object({
   people: z.array(z.any()),
   projects: z.array(z.any()),
   commitments: z.array(z.any()),
+  lexiconEntries: z.array(z.any()).optional(),
 });
 
 export function validateExportBundle(payload: unknown): MukiExportBundle {

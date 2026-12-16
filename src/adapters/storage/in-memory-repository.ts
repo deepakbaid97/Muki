@@ -2,6 +2,7 @@ import {
   AudioAsset,
   CommitmentRecord,
   DEFAULT_PRIVACY_SETTINGS,
+  LexiconEntry,
   Memory,
   MemoryCategory,
   MemoryRelation,
@@ -26,6 +27,7 @@ interface SerializedState {
   people: PersonEntity[];
   projects: ProjectEntity[];
   commitments: CommitmentRecord[];
+  lexiconEntries?: LexiconEntry[];
   privacySettings: PrivacySettings;
 }
 
@@ -46,6 +48,7 @@ export class InMemoryMukiRepository implements MukiRepository {
   private people = new Map<string, PersonEntity>();
   private projects = new Map<string, ProjectEntity>();
   private commitments = new Map<string, CommitmentRecord>();
+  private lexiconEntries = new Map<string, LexiconEntry>();
   private privacySettings: PrivacySettings = { ...DEFAULT_PRIVACY_SETTINGS };
 
   constructor(private readonly persistToWebStorage: boolean = false) {}
@@ -66,6 +69,7 @@ export class InMemoryMukiRepository implements MukiRepository {
           parsed.people?.forEach((p) => this.people.set(p.id, p));
           parsed.projects?.forEach((p) => this.projects.set(p.id, p));
           parsed.commitments?.forEach((c) => this.commitments.set(c.id, c));
+          parsed.lexiconEntries?.forEach((l) => this.lexiconEntries.set(l.id, l));
           if (parsed.privacySettings) {
             this.privacySettings = { ...DEFAULT_PRIVACY_SETTINGS, ...parsed.privacySettings };
           }
@@ -93,6 +97,7 @@ export class InMemoryMukiRepository implements MukiRepository {
       people: Array.from(this.people.values()),
       projects: Array.from(this.projects.values()),
       commitments: Array.from(this.commitments.values()),
+      lexiconEntries: Array.from(this.lexiconEntries.values()),
       privacySettings: this.privacySettings,
     };
     try {
@@ -285,6 +290,31 @@ export class InMemoryMukiRepository implements MukiRepository {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
+  async deleteCommitment(id: string): Promise<void> {
+    this.commitments.delete(id);
+    this.flush();
+  }
+
+  async saveLexiconEntry(entry: LexiconEntry): Promise<void> {
+    this.lexiconEntries.set(entry.id, entry);
+    this.flush();
+  }
+
+  async getLexiconEntry(id: string): Promise<LexiconEntry | null> {
+    return this.lexiconEntries.get(id) ?? null;
+  }
+
+  async listLexiconEntries(): Promise<readonly LexiconEntry[]> {
+    return Array.from(this.lexiconEntries.values()).sort((a, b) =>
+      a.canonical.localeCompare(b.canonical)
+    );
+  }
+
+  async deleteLexiconEntry(id: string): Promise<void> {
+    this.lexiconEntries.delete(id);
+    this.flush();
+  }
+
   async getPrivacySettings(): Promise<PrivacySettings> {
     return { ...this.privacySettings };
   }
@@ -304,6 +334,7 @@ export class InMemoryMukiRepository implements MukiRepository {
     this.people.clear();
     this.projects.clear();
     this.commitments.clear();
+    this.lexiconEntries.clear();
     this.privacySettings = { ...DEFAULT_PRIVACY_SETTINGS };
     if (this.persistToWebStorage && typeof globalThis.localStorage !== 'undefined') {
       globalThis.localStorage.removeItem(WEB_STORAGE_KEY);

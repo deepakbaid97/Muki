@@ -108,6 +108,19 @@ export const MIGRATIONS: readonly SchemaMigration[] = [
       `CREATE INDEX IF NOT EXISTS idx_mem_emb_memory ON memory_embeddings(memory_id);`,
     ],
   },
+  {
+    version: 3,
+    name: 'add_personal_lexicon',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS lexicon_entries (
+        id TEXT PRIMARY KEY,
+        normalized_canonical TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );`,
+      `CREATE INDEX IF NOT EXISTS idx_lexicon_norm ON lexicon_entries(normalized_canonical);`,
+    ],
+  },
 ];
 
 export async function runMigrations(

@@ -13,6 +13,7 @@ export interface SemanticIndexStatus {
   readonly indexedMemories: number;
   readonly totalEligibleMemories: number;
   readonly isBackfilling: boolean;
+  readonly lastError?: string | null;
 }
 
 /**
@@ -93,6 +94,7 @@ export class MemoryIndexCoordinator {
       indexedMemories: Math.min(indexed, eligible.length),
       totalEligibleMemories: eligible.length,
       isBackfilling: this.backfilling,
+      lastError: this.embeddingProvider.getLastError?.() ?? null,
     };
   }
 
