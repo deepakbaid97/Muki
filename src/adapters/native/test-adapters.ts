@@ -46,6 +46,7 @@ export class RandomIdGenerator implements IdGeneratorPort {
 
 export class InMemoryAudioVault implements AudioVaultPort {
   private assets = new Map<string, AudioAsset>();
+  public readonly fileBytes = new Map<string, Uint8Array>();
 
   constructor(
     private readonly ids: IdGeneratorPort,
@@ -79,8 +80,12 @@ export class InMemoryAudioVault implements AudioVaultPort {
     return this.assets.get(id) ?? null;
   }
 
-  async deleteAudioFile(id: string): Promise<void> {
+  async deleteAudioFile(id: string, uri?: string | null): Promise<void> {
     const existing = this.assets.get(id);
+    const targetUri = uri ?? existing?.uri;
+    if (targetUri) {
+      this.fileBytes.delete(targetUri);
+    }
     if (!existing) return;
     this.assets.set(id, {
       ...existing,
@@ -89,12 +94,45 @@ export class InMemoryAudioVault implements AudioVaultPort {
     });
   }
 
+  async readAudioBytes(uri: string): Promise<Uint8Array | null> {
+    return this.fileBytes.get(uri) ?? null;
+  }
+
+  async importAudioBytes(input: {
+    id: string;
+    memoryId: string;
+    ext: string;
+    mimeType: string;
+    bytes: Uint8Array;
+    durationMs: number;
+    waveformSamples: readonly number[];
+    createdAt: string;
+  }): Promise<AudioAsset> {
+    const safeExt = input.ext.startsWith('.') ? input.ext : `.${input.ext}`;
+    const uri = `file:///in-memory/muki_audio/${input.id}${safeExt}`;
+    this.fileBytes.set(uri, new Uint8Array(input.bytes));
+    const asset: AudioAsset = {
+      id: input.id,
+      memoryId: input.memoryId,
+      uri,
+      mimeType: input.mimeType,
+      durationMs: input.durationMs,
+      sizeBytes: input.bytes.byteLength,
+      waveformSamples: [...input.waveformSamples],
+      createdAt: input.createdAt,
+      deletedAt: null,
+    };
+    this.assets.set(asset.id, asset);
+    return asset;
+  }
+
   async listAllAssets(): Promise<readonly AudioAsset[]> {
     return Array.from(this.assets.values());
   }
 
   async wipeAll(): Promise<void> {
     this.assets.clear();
+    this.fileBytes.clear();
   }
 }
 

@@ -318,13 +318,15 @@ export class GroundedAssistantEngine {
       }
 
       for (const c of matchingCommitments) {
-        if (coveredSourceIds.has(c.sourceMemoryId)) continue;
+        if (c.sourceMemoryId && coveredSourceIds.has(c.sourceMemoryId)) continue;
         const label = c.personName ? `${c.summary} (${c.personName})` : c.summary;
         dayLines.push(`• Promise: ${label}`);
         confirmedFacts.push(`Commitment: ${label} (by ${dayQuery.ymd})`);
         totalMinutes += 30;
-        coveredSourceIds.add(c.sourceMemoryId);
-        addCitationForId(c.sourceMemoryId);
+        if (c.sourceMemoryId) {
+          coveredSourceIds.add(c.sourceMemoryId);
+          addCitationForId(c.sourceMemoryId);
+        }
       }
 
       const loadHint =
@@ -491,8 +493,8 @@ export class GroundedAssistantEngine {
       const priorMemoryIds = lastAssistant?.citations.map((c) => c.memoryId) ?? [];
       if (priorMemoryIds.length > 0) {
         const linkedMemories = ctx.memories.filter((m) => priorMemoryIds.includes(m.id));
-        const linkedCommitments = ctx.commitments.filter((c) =>
-          priorMemoryIds.includes(c.sourceMemoryId)
+        const linkedCommitments = ctx.commitments.filter(
+          (c) => c.sourceMemoryId && priorMemoryIds.includes(c.sourceMemoryId)
         );
         const linkedTasks = ctx.tasks.filter(
           (t) => t.sourceMemoryId && priorMemoryIds.includes(t.sourceMemoryId)
@@ -637,6 +639,7 @@ export class GroundedAssistantEngine {
       const citedMemories = new Map<string, Memory>();
       for (const m of matchingMemories) citedMemories.set(m.id, m);
       for (const c of matchingCommitments) {
+        if (!c.sourceMemoryId) continue;
         const mem = ctx.memories.find((m) => m.id === c.sourceMemoryId);
         if (mem) citedMemories.set(mem.id, mem);
       }

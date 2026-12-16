@@ -13,11 +13,11 @@ import {
 import { OfflineTranscriptionProvider } from '../ai/provider-registry';
 import { createPlatformAudioVault } from './audio-vault';
 import { createPlatformRepository, createPlatformVectorIndex } from './create-repository';
+import { createPlatformGeofenceAdapter } from './geofence-adapter';
 import { LlamaRnEmbeddingProvider } from './on-device-embeddings';
 import { transcribeAudioFileOnDevice } from './on-device-speech';
 import { transcribeAudioWithOnDeviceWhisper } from './whisper-on-device';
 import {
-  InMemoryGeofenceAdapter,
   InMemoryNotificationAdapter,
   RandomIdGenerator,
   SystemClock,
@@ -192,12 +192,14 @@ export function createMukiRuntime(): MukiService {
       return settings.semanticSearchModelId ?? 'off';
     },
   });
-  const audioVault = createPlatformAudioVault(ids, clock);
+  const audioVault = createPlatformAudioVault(ids, clock, {
+    resolveAudioAsset: (id) => repo.getAudioAsset(id),
+  });
   const notifications =
     Platform.OS === 'web'
       ? new InMemoryNotificationAdapter()
       : new ExpoNotificationAdapter();
-  const geofences = new InMemoryGeofenceAdapter();
+  const geofences = createPlatformGeofenceAdapter();
   const transcriptionProvider = new OfflineTranscriptionProvider({
     getVoiceEngine: async () => {
       const settings = await repo.getPrivacySettings();

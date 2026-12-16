@@ -50,24 +50,55 @@ function getSpeechModule(): typeof import('expo-speech-recognition').ExpoSpeechR
   }
 }
 
-export function isOnDeviceSpeechAvailable(): boolean {
-  const mod = getSpeechModule();
-  if (!mod) return false;
+export interface OnDeviceSpeechStatus {
+  readonly modulePresent: boolean;
+  readonly recognitionAvailable: boolean;
+  readonly strictOfflineSupported: boolean;
+  readonly reason: string | null;
+}
+
+export const STRICT_OFFLINE_UNAVAILABLE_MESSAGE =
+  'Strict offline dictation is not supported on this device. Recording audio locally — use On-Device Whisper in Settings to transcribe privately offline.';
+
+export function getOnDeviceSpeechStatus(speechModule?: SpeechModuleLike | null): OnDeviceSpeechStatus {
+  const mod = speechModule !== undefined ? speechModule : getSpeechModule();
+  if (!mod) {
+    return {
+      modulePresent: false,
+      recognitionAvailable: false,
+      strictOfflineSupported: false,
+      reason: 'On-device speech module is available in standalone iOS and Android builds.',
+    };
+  }
   try {
-    return mod.isRecognitionAvailable();
+    const recognitionAvailable = Boolean(mod.isRecognitionAvailable());
+    const strictOfflineSupported = recognitionAvailable && Boolean(mod.supportsOnDeviceRecognition());
+    return {
+      modulePresent: true,
+      recognitionAvailable,
+      strictOfflineSupported,
+      reason: strictOfflineSupported ? null : STRICT_OFFLINE_UNAVAILABLE_MESSAGE,
+    };
   } catch {
-    return false;
+    return {
+      modulePresent: true,
+      recognitionAvailable: false,
+      strictOfflineSupported: false,
+      reason: STRICT_OFFLINE_UNAVAILABLE_MESSAGE,
+    };
   }
 }
 
-export function supportsStrictOfflineSpeech(): boolean {
-  const mod = getSpeechModule();
-  if (!mod) return false;
-  try {
-    return mod.supportsOnDeviceRecognition();
-  } catch {
-    return false;
-  }
+/**
+ * Returns true ONLY when both native speech recognition AND strict on-device
+ * offline recognition are verified available (fail-closed privacy guard).
+ */
+export function isOnDeviceSpeechAvailable(speechModule?: SpeechModuleLike | null): boolean {
+  return getOnDeviceSpeechStatus(speechModule).strictOfflineSupported;
+}
+
+export function supportsStrictOfflineSpeech(speechModule?: SpeechModuleLike | null): boolean {
+  return getOnDeviceSpeechStatus(speechModule).strictOfflineSupported;
 }
 
 export async function downloadOfflineSpeechPack(
@@ -117,6 +148,13 @@ export async function startLiveOnDeviceSpeech(options: {
 
   try {
     if (!mod.isRecognitionAvailable()) return null;
+    // STRICT FAIL-CLOSED PRIVACY GUARD:
+    // Never silently fall back to cloud/network OS speech recognition when
+    // the device does not verify on-device recognition support.
+    if (!mod.supportsOnDeviceRecognition()) {
+      options.callbacks.onError(STRICT_OFFLINE_UNAVAILABLE_MESSAGE, 'on-device-unavailable');
+      return null;
+    }
     const perm = await mod.requestPermissionsAsync();
     if (!perm.granted) {
       options.callbacks.onError('Microphone or speech recognition permission was denied.', 'not-allowed');
@@ -225,8 +263,8 @@ export async function startLiveOnDeviceSpeech(options: {
       maxAlternatives: 5,
       continuous: options.continuous ?? true,
       addsPunctuation: true,
-      // Strict privacy: force on-device recognition whenever hardware supports it (Pixel Tensor/Android 13+)
-      requiresOnDeviceRecognition: mod.supportsOnDeviceRecognition(),
+      // Hardcoded true: Muki fails closed and NEVER allows silent fallback to cloud OS speech
+      requiresOnDeviceRecognition: true,
       volumeChangeEventOptions: { enabled: true, intervalMillis: 100 },
       androidAudioFocus: true,
       ...(contextualTerms.length > 0 ? { contextualStrings: contextualTerms } : {}),
@@ -346,7 +384,8 @@ export async function transcribeAudioFileOnDevice(
     return null;
   }
   try {
-    if (!mod.isRecognitionAvailable()) return null;
+    // STRICT FAIL-CLOSED PRIVACY GUARD: never send local audio files to cloud OS STT
+    if (!mod.isRecognitionAvailable() || !mod.supportsOnDeviceRecognition()) return null;
   } catch {
     return null;
   }
@@ -462,7 +501,7 @@ export async function transcribeAudioFileOnDevice(
         maxAlternatives: 5,
         continuous: true,
         addsPunctuation: true,
-        requiresOnDeviceRecognition: mod.supportsOnDeviceRecognition(),
+        requiresOnDeviceRecognition: true,
         ...(contextualTerms.length > 0 ? { contextualStrings: contextualTerms } : {}),
         audioSource: {
           uri,

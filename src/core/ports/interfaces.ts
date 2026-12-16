@@ -37,7 +37,27 @@ export interface AudioVaultPort {
     waveformSamples: readonly number[];
   }): Promise<AudioAsset>;
   getAudioAsset(id: string): Promise<AudioAsset | null>;
-  deleteAudioFile(id: string): Promise<void>;
+  /**
+   * Physically deletes an audio recording from durable storage.
+   * Accepts an optional durable `uri` resolved from persistent metadata so deletion
+   * works reliably across app restarts without relying on in-memory caches.
+   * Must be idempotent when the file is already absent, and must throw if an existing
+   * physical file fails to delete.
+   */
+  deleteAudioFile(id: string, uri?: string | null): Promise<void>;
+  /** Reads raw bytes of a persisted audio recording for portable backup export. */
+  readAudioBytes?(uri: string): Promise<Uint8Array | null>;
+  /** Writes raw bytes into persistent audio storage during portable backup restore. */
+  importAudioBytes?(input: {
+    id: string;
+    memoryId: string;
+    ext: string;
+    mimeType: string;
+    bytes: Uint8Array;
+    durationMs: number;
+    waveformSamples: readonly number[];
+    createdAt: string;
+  }): Promise<AudioAsset>;
   listAllAssets(): Promise<readonly AudioAsset[]>;
   wipeAll(): Promise<void>;
 }
@@ -83,10 +103,19 @@ export interface NotificationPort {
 }
 
 export interface GeofencePort {
+  /** Returns true only when real native OS geofencing is wired and available on this platform. */
+  isSupported?(): boolean;
+  /** Human-readable explanation when native geofencing is unavailable. */
+  getAvailabilityReason?(): string | null;
   registerPlaceReminder(reminder: ReminderItem, place: SavedPlace): Promise<void>;
   unregisterPlaceReminder(reminderId: string): Promise<void>;
   unregisterAll(): Promise<void>;
   getActiveGeofenceCount(): Promise<number>;
+  /** Restores active geofence registrations from durable storage after app restart or device reboot. */
+  restoreRegistrations?(
+    reminders: readonly ReminderItem[],
+    places: readonly SavedPlace[]
+  ): Promise<number>;
 }
 
 export interface SecureVaultPort {
@@ -142,12 +171,22 @@ export type NativeModelSlot = 'whisper' | 'embedding' | 'llm';
  * (Whisper, Embeddings, optional Labs LLM) so 4-6 GB Android devices never OOM.
  */
 export interface NativeModelLeaseManager {
-  acquire(slot: NativeModelSlot, releaser: () => Promise<void>): Promise<void>;
+  acquire(
+    slot: NativeModelSlot,
+    releaser: () => Promise<void>,
+    options?: { readonly busy?: boolean }
+  ): Promise<void>;
   touch(slot: NativeModelSlot): void;
-  /** Suspend idle auto-eviction while a native inference call is actively running. */
+  /** Suspend idle auto-eviction and block competing acquisitions while a native inference call is actively running. */
   beginBusy?(slot: NativeModelSlot): void;
-  /** Resume idle auto-eviction after a native inference call finishes. */
+  /** Resume idle auto-eviction and unblock queued acquisitions after a native inference call finishes. */
   endBusy?(slot: NativeModelSlot): void;
+  /** Atomically acquires a slot in busy state and guarantees balanced endBusy() in finally. */
+  runBusy?<T>(
+    slot: NativeModelSlot,
+    releaser: () => Promise<void>,
+    work: () => Promise<T>
+  ): Promise<T>;
   releaseSlot(slot: NativeModelSlot): Promise<void>;
   releaseAll(): Promise<void>;
 }

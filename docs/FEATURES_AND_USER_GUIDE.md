@@ -46,7 +46,8 @@ The floating **Mic Orb** at the bottom-right corner is available from every tab:
 - Inside the capture overlay, you can switch between **Voice** and **Type** anytime.
 
 ### Voice Capture Controls & Reliability
-- **Live waveform & live transcript:** Watch your words appear in real time as you speak.
+- **Strict Local-Only Speech Privacy:** Live OS dictation strictly enforces on-device recognition (`requiresOnDeviceRecognition: true`) and **never** falls back silently to cloud speech servers. If your phone does not support offline OS dictation, Muki clearly switches to **Local Audio** recording so you can still record offline and transcribe using downloaded **On-Device Whisper** models (or type/edit anytime).
+- **Live waveform & live transcript:** Watch your words appear in real time when offline OS dictation is available.
 - **Pause & Resume:** Tap **Pause** mid-thought, take a breath, and tap **Resume** to keep going. Muki seamlessly stitches all recorded WAV segments into one continuous audio file with zero lost words.
 - **Instant Non-Blocking Save:** Tapping **Save** creates your memory draft immediately so you can get right back to your day, while Whisper transcription and extraction finish quietly in the background.
 - **Original Audio Preserved:** Every voice note keeps its local audio recording alongside the transcript so you can replay or re-transcribe it later.
@@ -111,6 +112,7 @@ When a voice or text note contains clear actionable structure, Muki automaticall
 - **True Repeating Notifications:** Schedules native repeating OS alerts (`DAILY`, `WEEKLY`, `MONTHLY`) and exact timers on Android & iOS.
 - **Auto-Advance on Completion:** Tapping **`Done · Next`** on a recurring reminder or task advances it to the next occurrence instead of closing it permanently.
 - **1-Tap Snooze & Repeat Picker:** Snooze anytime by **`+15m`**, **`+1h`**, or **`Tomorrow 9 AM`**, or switch repeat frequency right inside the widget card.
+- **Location Reminders (Unavailable in Privacy-First Build):** Because Muki intentionally requests zero foreground or background GPS/location permissions, native geofence triggers are currently disabled. If you mention a place (e.g. *"when I get home"*), Muki saves the reminder under **Quick Review** with an honest explanation instead of faking an active geofence, so you can convert it to a time reminder or dismiss it.
 
 ---
 
@@ -145,7 +147,7 @@ Muki intentionally uses **only 3 calm tabs** so your home screen never feels lik
 - **Re-transcribe & Regenerate:** For voice notes, re-run transcription (e.g., after downloading Whisper or adding custom vocabulary) or re-run extraction from the menu.
 - **Proper-Noun Corrections:** Inspect, accept, or undo auto-applied or suggested proper-noun corrections.
 - **Linked Tasks & Relations:** View and check off tasks extracted from this memory, or jump directly to linked memories.
-- **Delete:** Permanently delete the memory and erase its underlying audio file from disk.
+- **Delete:** Permanently deletes the memory, physically erases its underlying audio file from disk (including across app restarts), cancels any scheduled notifications/geofences, removes unmodified open derived tasks/reminders/commitments and relations, and cleanly detaches completed or user-edited tasks and fulfilled commitments (`sourceMemoryId = null`) so no dangling references remain.
 
 ### Quick Review Sheet (Tap the Quiet Review Pill on `Now`)
 A lightweight bottom sheet that lets you clear all pending confirmations in seconds:
@@ -202,7 +204,7 @@ Tap the **Shield icon** at the top-right of any screen to open **Privacy & Prefe
 - **Sample Memories:** Toggle demo memories on or off anytime.
 
 ### Intelligence → Voice Transcription
-- **Phone Built-in (Default · 0 MB):** Instant live on-device dictation (with Airplane Mode support; includes a button on Android to verify/download the offline English pack).
+- **Phone Built-in (Default · 0 MB):** Instant live on-device dictation that **fails closed** if your device does not support strict offline OS speech recognition (never silently falls back to cloud OS speech; includes a button on Android to verify/download the offline English pack). Even when live offline dictation is unavailable, local audio recording still works seamlessly with On-Device Whisper.
 - **On-Device Whisper (`whisper.rn`):** Download open-source quantized GGML models from HuggingFace for high-accuracy offline transcription:
   - **Tiny (English)** — `32 MB` (fastest)
   - **Base (Multilingual · Recommended)** — `60 MB` (great for accents, proper nouns & Hinglish)
@@ -225,7 +227,7 @@ When enabled, you can experiment with:
    - **Qwen 2.5 1.5B (Multilingual)** — `985 MB`
    - **Custom GGUF URL** (HTTPS-validated)
 2. **Local Kev Server:** Connect to a self-hosted private LAN/loopback endpoint.
-3. **Opt-in Cloud Modes (`Jev Cloud` or BYOK `Cloud LLM` — Gemini, OpenAI, OpenRouter):** Requires turning on a separate explicit **Allow Cloud Requests** switch. API keys are stored strictly in hardware-backed `expo-secure-store` (never in SQLite or JSON backups).
+3. **Opt-in Cloud Modes (`Jev Cloud` or BYOK `Cloud LLM` — Gemini, OpenAI, OpenRouter):** Requires turning on a separate explicit **Allow Cloud Requests** switch. API keys are stored strictly in hardware-backed `expo-secure-store` (never in SQLite or exported backup archives).
 
 ---
 
@@ -233,7 +235,8 @@ When enabled, you can experiment with:
 
 - **Local-First Vault:** All memories, tasks, reminders, vocabulary entries, vector embeddings, and audio recordings live exclusively in local SQLite + app document storage (`muki_audio/`).
 - **Cloud Backup Blocked on Android:** Explicitly enforces `android:allowBackup="false"` and excludes all domains from Android Auto Backup & device transfer.
-- **Export Backup (JSON):** Go to **Settings → Your Data → Export Backup** to generate a complete timestamped JSON export (`muki-backup-v*.json`) via your phone's Share sheet. Sensitive API keys from AI Labs are never included in exports.
+- **Export Backup (Portable ZIP):** Go to **Settings → Your Data → Export Backup** to stream a portable `.zip` archive (`muki-backup-v2-YYYY-MM-DD.zip`) containing a versioned `manifest.json` plus all original audio recordings (`audio/<assetId>.<ext>`) with CRC-32 integrity checksums. Archives are streamed entry-by-entry directly to disk to keep memory usage low, local device paths are stripped for cross-device portability, and sensitive API keys stored in `expo-secure-store` are **never** included.
+- **Restore Backup (ZIP & Legacy JSON):** Go to **Settings → Your Data → Restore Backup** to import a portable `.zip` archive (restoring memories, tasks, reminders, commitments, vocabulary, and playable audio recordings into the new device's vault) or a legacy v1 `.json` backup. Archive paths and manifests are validated before writing to SQLite; missing or CRC-corrupted audio entries are skipped safely with warnings while all healthy notes and recordings restore.
 - **Delete All Data:** Go to **Settings → Your Data → Delete All Data** (with confirmation) for a zero-trace wipe of every memory, task, reminder, audio recording, downloaded Whisper/Embedding/LLM model, pending overlay queue, and SecureStore secret.
 
 ---
@@ -251,7 +254,9 @@ When enabled, you can experiment with:
 | Grounded Memory Q&A | Yes | Yes | Yes |
 | Personal Vocabulary (Lexicon) | Yes | Yes | Yes |
 | Native Repeating & One-Shot Reminder Notifications + Snooze | Yes | Yes | No |
-| JSON Backup Export & Zero-Trace Wipe | Yes | Yes | File download / Local wipe |
+| Location-Triggered Geofence Reminders | Unavailable *(no GPS permissions)* | Unavailable *(no GPS permissions)* | Unavailable |
+| Portable ZIP Backup/Restore (with Audio) & Legacy JSON Import | Yes | Yes | File download / import |
+| Zero-Trace Data Wipe | Yes | Yes | Local wipe |
 | **Floating Voice Badge** | **Yes** | No *(Android-only)* | No |
 | **Quick Settings Tiles & App Icon Shortcuts** | **Yes** | No *(Android-only)* | No |
 

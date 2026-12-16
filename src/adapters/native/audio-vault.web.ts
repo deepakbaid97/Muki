@@ -3,7 +3,8 @@ import { InMemoryAudioVault } from './test-adapters';
 
 export function createPlatformAudioVault(
   ids: IdGeneratorPort,
-  clock: ClockPort
+  clock: ClockPort,
+  _options?: { readonly resolveAudioAsset?: unknown }
 ): AudioVaultPort {
   return new InMemoryAudioVault(ids, clock);
 }

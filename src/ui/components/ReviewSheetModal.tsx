@@ -162,7 +162,7 @@ export function ReviewSheetModal() {
                     {rem.title}
                   </Text>
                   <Text style={[styles.rowSub, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-                    Note for {rem.placeLabel ?? 'Home'}
+                    {rem.clarificationPrompt ?? `Note for ${rem.placeLabel ?? 'Home'}`}
                   </Text>
                 </View>
                 {rem.triggerType === 'location' && (

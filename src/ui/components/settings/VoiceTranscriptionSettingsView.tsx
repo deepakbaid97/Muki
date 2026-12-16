@@ -11,6 +11,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import {
   downloadOfflineSpeechPack,
+  getOnDeviceSpeechStatus,
   isOnDeviceSpeechAvailable,
   supportsStrictOfflineSpeech,
 } from '../../../adapters/native/on-device-speech';
@@ -133,39 +134,48 @@ export function VoiceTranscriptionSettingsView({
 
       {activeEngine === 'device-builtin' ? (
         <SettingsSection theme={theme} title="BUILT-IN DICTATION">
-          <View style={styles.builtinCard}>
-            <View style={styles.builtinHeader}>
-              <Ionicons name="checkmark-circle" size={19} color={c.success} />
-              <Text style={[styles.rowTitle, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
-                {isOnDeviceSpeechAvailable()
-                  ? supportsStrictOfflineSpeech()
-                    ? 'Ready offline · 0 MB download'
-                    : 'Phone speech recognition active'
-                  : 'Web / Expo Go preview mode'}
-              </Text>
-            </View>
-            <Text style={[styles.rowDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-              {isOnDeviceSpeechAvailable()
-                ? supportsStrictOfflineSpeech()
-                  ? 'Instant live dictation with Airplane Mode support.'
-                  : 'Download the offline English pack below for Airplane Mode.'
-                : 'On-device speech runs in the standalone iOS and Android builds.'}
-            </Text>
-            {isOnDeviceSpeechAvailable() && Platform.OS === 'android' && (
-              <Pressable
-                onPress={async () => {
-                  const res = await downloadOfflineSpeechPack('en-US');
-                  showToast(res.message);
-                }}
-                style={[styles.packBtn, { backgroundColor: c.accentSoft }]}
-              >
-                <Ionicons name="cloud-download-outline" size={15} color={c.accent} />
-                <Text style={[styles.packBtnText, { color: c.accent, fontFamily: f.sansSemiBold }]}>
-                  Verify / Download Offline English Pack
+          {(() => {
+            const speechStatus = getOnDeviceSpeechStatus();
+            return (
+              <View style={styles.builtinCard}>
+                <View style={styles.builtinHeader}>
+                  <Ionicons
+                    name={speechStatus.strictOfflineSupported ? 'checkmark-circle' : 'alert-circle-outline'}
+                    size={19}
+                    color={speechStatus.strictOfflineSupported ? c.success : c.terracotta}
+                  />
+                  <Text style={[styles.rowTitle, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
+                    {speechStatus.strictOfflineSupported
+                      ? 'Ready offline · 0 MB download'
+                      : speechStatus.modulePresent
+                        ? 'Strict offline dictation unavailable'
+                        : 'Web / Expo Go preview mode'}
+                  </Text>
+                </View>
+                <Text style={[styles.rowDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+                  {speechStatus.strictOfflineSupported
+                    ? 'Instant live dictation verified on-device (never falls back to cloud).'
+                    : speechStatus.modulePresent
+                      ? 'Muki never sends voice to cloud OS speech. Your audio still records locally — download the offline English pack below or switch to On-Device Whisper.'
+                      : 'On-device speech runs in the standalone iOS and Android builds.'}
                 </Text>
-              </Pressable>
-            )}
-          </View>
+                {speechStatus.modulePresent && Platform.OS === 'android' && (
+                  <Pressable
+                    onPress={async () => {
+                      const res = await downloadOfflineSpeechPack('en-US');
+                      showToast(res.message);
+                    }}
+                    style={[styles.packBtn, { backgroundColor: c.accentSoft }]}
+                  >
+                    <Ionicons name="cloud-download-outline" size={15} color={c.accent} />
+                    <Text style={[styles.packBtnText, { color: c.accent, fontFamily: f.sansSemiBold }]}>
+                      Verify / Download Offline English Pack
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+            );
+          })()}
         </SettingsSection>
       ) : (
         <>

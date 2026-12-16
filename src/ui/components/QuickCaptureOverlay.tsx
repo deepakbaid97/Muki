@@ -19,6 +19,7 @@ import {
 } from 'expo-audio';
 import { getPersistentAudioDirectoryUri } from '../../adapters/native/audio-vault';
 import {
+  STRICT_OFFLINE_UNAVAILABLE_MESSAGE,
   isOnDeviceSpeechAvailable,
   startLiveOnDeviceSpeech,
   supportsStrictOfflineSpeech,
@@ -265,6 +266,9 @@ export function QuickCaptureOverlay() {
           return;
         }
         onDeviceLiveActiveRef.current = false;
+      } else if (!isWhisperActive) {
+        // Fail-closed privacy UX: live cloud speech is blocked; clearly explain local-only recording
+        setMicWarning(STRICT_OFFLINE_UNAVAILABLE_MESSAGE);
       }
 
       try {
@@ -570,7 +574,9 @@ export function QuickCaptureOverlay() {
                         ? 'Transcribing with Whisper…'
                         : 'Saving…'
                       : recState === 'recording'
-                        ? 'Listening'
+                        ? onDeviceLiveActive
+                          ? 'Listening (Live Offline)'
+                          : 'Recording Locally'
                         : 'Paused'}
                   </Text>
                 </View>
@@ -594,8 +600,8 @@ export function QuickCaptureOverlay() {
                       {isWhisperActive
                         ? 'Whisper'
                         : onDeviceLiveActive && supportsStrictOfflineSpeech()
-                          ? 'Offline'
-                          : 'Local'}
+                          ? 'Offline Live'
+                          : 'Local Audio'}
                     </Text>
                   </View>
                 </View>

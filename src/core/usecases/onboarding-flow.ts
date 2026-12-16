@@ -177,7 +177,7 @@ export function buildFirstCapturePreview(input: {
     readonly placeLabel: string | null;
     readonly sourceMemoryId: string | null;
   }[];
-  readonly commitments: readonly { readonly sourceMemoryId: string }[];
+  readonly commitments: readonly { readonly sourceMemoryId: string | null }[];
 }): OnboardingFirstCapturePreview {
   const linkedTasks = input.tasks.filter((t) => t.sourceMemoryId === input.memory.id);
   const linkedReminders = input.reminders.filter((r) => r.sourceMemoryId === input.memory.id);

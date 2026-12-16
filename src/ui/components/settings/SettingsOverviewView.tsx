@@ -2,7 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AppState, Linking, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { requestRecordingPermissionsAsync } from 'expo-audio';
-import { exportJsonBackupFile } from '../../../adapters/native/backup-export';
+import {
+  exportPortableBackupStream,
+  pickBackupFileBytes,
+} from '../../../adapters/native/backup-export';
+import { PORTABLE_BACKUP_FORMAT_VERSION } from '../../../core/engines/backup-archive';
 import {
   clearPendingOverlayCaptures,
   FloatingOverlayState,
@@ -157,21 +161,54 @@ export function SettingsOverviewView({
   };
 
   const handleExport = async () => {
-    const bundle = await service.exportAllData(privacySettings.showDemoData);
-    const json = JSON.stringify(bundle, null, 2);
-    const filename = `muki-backup-v${bundle.exportSchemaVersion}-${new Date()
-      .toISOString()
-      .slice(0, 10)}.json`;
-    const outcome = await exportJsonBackupFile(json, filename);
-
-    if (outcome.shared) {
-      showToast(
-        outcome.method === 'download'
-          ? `Downloaded ${bundle.memories.length} memories`
-          : `Ready to share ${bundle.memories.length} memories`
+    try {
+      const dateTag = new Date().toISOString().slice(0, 10);
+      const filename = `muki-backup-v${PORTABLE_BACKUP_FORMAT_VERSION}-${dateTag}.zip`;
+      const { outcome, result } = await exportPortableBackupStream(filename, (writeChunk) =>
+        service.streamPortableBackupArchive(writeChunk, privacySettings.showDemoData)
       );
-    } else {
-      showToast(`Exported ${bundle.memories.length} memories`);
+
+      const memCount = result.manifest.bundle.memories.length;
+      const audioSummary =
+        result.includedAudioCount > 0
+          ? ` & ${result.includedAudioCount} audio file${result.includedAudioCount === 1 ? '' : 's'}`
+          : '';
+      const missingNote =
+        result.missingAudioCount > 0
+          ? ` (${result.missingAudioCount} missing audio skipped)`
+          : '';
+
+      if (outcome.shared) {
+        showToast(
+          outcome.method === 'download'
+            ? `Downloaded ${memCount} memories${audioSummary}${missingNote}`
+            : `Ready to share ${memCount} memories${audioSummary}${missingNote}`
+        );
+      } else {
+        showToast(`Exported ${memCount} memories${audioSummary}${missingNote}`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Backup export failed');
+    }
+  };
+
+  const handleImport = async () => {
+    try {
+      const picked = await pickBackupFileBytes();
+      if (!picked) return;
+      const report = await service.importBackup(picked.bytes);
+      await onRefreshAll();
+      const audioPart =
+        report.restoredAudioFiles > 0
+          ? ` & ${report.restoredAudioFiles} audio file${report.restoredAudioFiles === 1 ? '' : 's'}`
+          : '';
+      const warnPart =
+        report.warnings.length > 0
+          ? ` (${report.warnings.length} warning${report.warnings.length === 1 ? '' : 's'})`
+          : '';
+      showToast(`Restored ${report.importedMemories} memories${audioPart}${warnPart}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Backup restore failed');
     }
   };
 
@@ -198,17 +235,20 @@ export function SettingsOverviewView({
   const c = theme.colors;
   const f = theme.fonts;
 
-  const voiceValue =
-    privacySettings.voiceEngine === 'whisper-on-device'
-      ? (WHISPER_MODELS.find((m) => m.id === privacySettings.whisperModelId)?.label ??
-        'Whisper')
-      : 'Phone Built-in';
+  const voiceValue = (() => {
+    if (privacySettings.voiceEngine !== 'whisper-on-device') return 'Phone Built-in';
+    const spec = WHISPER_MODELS.find((m) => m.id === privacySettings.whisperModelId);
+    const shortName = spec?.label.replace(/\s*\([^)]*\)$/, '').trim();
+    return shortName ? `Whisper ${shortName}` : 'Whisper';
+  })();
 
-  const searchValue =
-    privacySettings.semanticSearchModelId && privacySettings.semanticSearchModelId !== 'off'
-      ? (EMBEDDING_MODELS.find((m) => m.id === privacySettings.semanticSearchModelId)?.label ??
-        'On')
-      : 'Off';
+  const searchValue = (() => {
+    if (!privacySettings.semanticSearchModelId || privacySettings.semanticSearchModelId === 'off') {
+      return 'Off';
+    }
+    const spec = EMBEDDING_MODELS.find((m) => m.id === privacySettings.semanticSearchModelId);
+    return spec ? spec.label.replace(/\s*\([^)]*\)$/, '').trim() : 'On';
+  })();
 
   const aiUnderstandingValue = (() => {
     const labs = privacySettings.aiLabs;
@@ -367,9 +407,19 @@ export function SettingsOverviewView({
           theme={theme}
           icon="download-outline"
           label="Export Backup"
-          value="JSON"
+          subtitle="Notes & audio recordings · API keys excluded"
+          value="ZIP"
           chevron="forward"
           onPress={handleExport}
+        />
+        <SettingsRow
+          theme={theme}
+          icon="cloud-upload-outline"
+          label="Restore Backup"
+          subtitle="Import portable ZIP or legacy JSON"
+          value="ZIP / JSON"
+          chevron="forward"
+          onPress={handleImport}
         />
 
         {confirmWipe ? (

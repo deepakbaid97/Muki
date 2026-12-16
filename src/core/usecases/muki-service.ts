@@ -1,5 +1,5 @@
 import { APP_VERSION } from '../domain/app-meta';
-import { NotFoundError } from '../domain/errors';
+import { NotFoundError, ValidationError } from '../domain/errors';
 import {
   AssistantMessage,
   AudioAsset,
@@ -29,7 +29,25 @@ import {
   TaskStatus,
   WeeklyOverview,
 } from '../domain/types';
+import {
+  BACKUP_MANIFEST_PATH,
+  BackupImportReport,
+  PORTABLE_BACKUP_FORMAT_VERSION,
+  PortableAudioManifestEntry,
+  PortableBackupExportSummary,
+  PortableBackupManifest,
+  assertNoSecretsInBackupObject,
+  resolvePortableAudioExtension,
+  validatePortableBackupManifest,
+} from '../engines/backup-archive';
 import { GroundedAssistantEngine } from '../engines/grounded-assistant';
+import {
+  ZipStreamWriter,
+  decodeUtf8,
+  encodeUtf8,
+  inspectZipArchive,
+  isZipArchiveBytes,
+} from '../engines/zip-archive';
 import { HybridSearchEngine } from '../engines/hybrid-search';
 import {
   applyLexiconCorrections,
@@ -178,6 +196,30 @@ export class MukiService {
   async initialize(): Promise<void> {
     await this.deps.repo.initialize();
     await this.reconcileRecurringReminders();
+    await this.restoreGeofenceRegistrations();
+  }
+
+  isLocationRemindersSupported(): boolean {
+    return this.deps.geofences.isSupported ? this.deps.geofences.isSupported() : true;
+  }
+
+  getLocationRemindersUnavailableReason(): string | null {
+    if (this.isLocationRemindersSupported()) return null;
+    return (
+      this.deps.geofences.getAvailabilityReason?.() ??
+      'Location reminders are unavailable on this device.'
+    );
+  }
+
+  async restoreGeofenceRegistrations(): Promise<number> {
+    if (!this.isLocationRemindersSupported() || !this.deps.geofences.restoreRegistrations) {
+      return 0;
+    }
+    const [reminders, places] = await Promise.all([
+      this.deps.repo.listReminders({ includeDemo: false }),
+      this.deps.repo.listPlaces(),
+    ]);
+    return this.deps.geofences.restoreRegistrations(reminders, places);
   }
 
   /**
@@ -979,7 +1021,15 @@ export class MukiService {
                 (t) => t.title.trim().toLowerCase() === rd.title.trim().toLowerCase()
               ) ?? null;
 
-        const reminder: ReminderItem = {
+        const locationUnsupported =
+          rd.triggerType === 'location' && !this.isLocationRemindersSupported();
+        const initialStatus =
+          rd.needsClarification || locationUnsupported ? 'needs_clarification' : 'active';
+        const initialPrompt = locationUnsupported
+          ? this.getLocationRemindersUnavailableReason()
+          : rd.clarificationPrompt;
+
+        let reminder: ReminderItem = {
           id: this.deps.ids.nextId('rem'),
           title: rd.title,
           triggerType: rd.triggerType,
@@ -990,25 +1040,42 @@ export class MukiService {
           locationEvent: rd.locationEvent,
           savedPlaceId: matchedPlace?.id ?? null,
           placeLabel: rd.placeLabel,
-          status: rd.needsClarification ? 'needs_clarification' : 'active',
+          status: initialStatus,
           snoozedUntil: null,
-          clarificationPrompt: rd.clarificationPrompt,
+          clarificationPrompt: initialPrompt,
           sourceMemoryId: workingMemory.id,
           taskId: linkedTask?.id ?? null,
           createdAt: nowIso,
           updatedAt: nowIso,
           isDemoData: workingMemory.isDemoData,
         };
-        await this.deps.repo.saveReminder(reminder);
-        createdReminders.push(reminder);
 
         if (reminder.status === 'active') {
           if (reminder.triggerType === 'time' && reminder.triggerAt) {
+            await this.deps.repo.saveReminder(reminder);
             await this.deps.notifications.scheduleReminder(reminder);
           } else if (reminder.triggerType === 'location' && matchedPlace) {
-            await this.deps.geofences.registerPlaceReminder(reminder, matchedPlace);
+            try {
+              await this.deps.geofences.registerPlaceReminder(reminder, matchedPlace);
+              await this.deps.repo.saveReminder(reminder);
+            } catch (err) {
+              reminder = {
+                ...reminder,
+                status: 'needs_clarification',
+                clarificationPrompt:
+                  err instanceof Error
+                    ? err.message
+                    : 'Could not register location reminder on this device.',
+              };
+              await this.deps.repo.saveReminder(reminder);
+            }
+          } else {
+            await this.deps.repo.saveReminder(reminder);
           }
+        } else {
+          await this.deps.repo.saveReminder(reminder);
         }
+        createdReminders.push(reminder);
       }
 
       // Create Commitments
@@ -1669,18 +1736,146 @@ export class MukiService {
     if (!memory) throw new NotFoundError('Memory', memoryId);
     if (!memory.audioAssetId) return;
 
+    const asset = await this.deps.repo.getAudioAsset(memory.audioAssetId);
     const deletedAt = this.deps.clock.nowIso();
-    await this.deps.audioVault.deleteAudioFile(memory.audioAssetId);
+    // Physical deletion must succeed BEFORE marking durable metadata as deleted
+    await this.deps.audioVault.deleteAudioFile(memory.audioAssetId, asset?.uri);
     await this.deps.repo.markAudioDeleted(memory.audioAssetId, deletedAt);
   }
 
   async deleteMemory(memoryId: string): Promise<void> {
     const memory = await this.deps.repo.getMemory(memoryId);
     if (!memory) return;
+    const nowIso = this.deps.clock.nowIso();
+
+    // 1. Delete physical audio first (using durable asset URI) so any filesystem error
+    // surfaces before metadata or derived records are removed and retries remain safe.
     if (memory.audioAssetId) {
-      await this.deps.audioVault.deleteAudioFile(memory.audioAssetId);
-      await this.deps.repo.markAudioDeleted(memory.audioAssetId, this.deps.clock.nowIso());
+      const asset = await this.deps.repo.getAudioAsset(memory.audioAssetId);
+      await this.deps.audioVault.deleteAudioFile(memory.audioAssetId, asset?.uri);
+      await this.deps.repo.markAudioDeleted(memory.audioAssetId, nowIso);
     }
+
+    // 2. Load all derived objects across both user & demo scopes to guarantee zero dangling refs.
+    const [allTasks, allReminders, allCommitments, relations, allPeople, allProjects] =
+      await Promise.all([
+        this.deps.repo.listTasks({ includeDemo: true }),
+        this.deps.repo.listReminders({ includeDemo: true }),
+        this.deps.repo.listCommitments({ includeDemo: true }),
+        this.deps.repo.listRelationsForMemory(memoryId),
+        this.deps.repo.listPeople({ includeDemo: true }),
+        this.deps.repo.listProjects({ includeDemo: true }),
+      ]);
+
+    // 3. Cancel native reminders/geofences BEFORE mutating DB records so a transient native
+    // error leaves the memory intact and cleanly retryable.
+    const linkedReminders = allReminders.filter((rem) => rem.sourceMemoryId === memoryId);
+    for (const rem of linkedReminders) {
+      await this.deps.notifications.cancelReminder(rem.id);
+      await this.deps.geofences.unregisterPlaceReminder(rem.id);
+    }
+
+    // 4. Clean up derived tasks:
+    //    - Completed or explicitly user-modified tasks are preserved and detached (sourceMemoryId = null).
+    //    - Unmodified open/cancelled AI-derived tasks are deleted.
+    const deletedTaskIds = new Set<string>();
+    for (const task of allTasks) {
+      if (task.sourceMemoryId !== memoryId) continue;
+      if (task.status === 'completed' || task.userModified === true) {
+        await this.deps.repo.saveTask({
+          ...task,
+          sourceMemoryId: null,
+          updatedAt: nowIso,
+        });
+      } else {
+        await this.deps.repo.deleteTask(task.id);
+        deletedTaskIds.add(task.id);
+      }
+    }
+
+    // Prune any task dependency pointers referencing deleted tasks
+    if (deletedTaskIds.size > 0) {
+      for (const task of allTasks) {
+        if (deletedTaskIds.has(task.id)) continue;
+        if (task.dependencyTaskIds.some((depId) => deletedTaskIds.has(depId))) {
+          const refreshed = await this.deps.repo.getTask(task.id);
+          if (!refreshed) continue;
+          await this.deps.repo.saveTask({
+            ...refreshed,
+            dependencyTaskIds: refreshed.dependencyTaskIds.filter((depId) => !deletedTaskIds.has(depId)),
+            updatedAt: nowIso,
+          });
+        }
+      }
+    }
+
+    // 5. Clean up derived reminders:
+    //    - Completed reminders are preserved as history, detached from the deleted memory (and deleted task).
+    //    - Active, snoozed, dismissed, or needs_clarification reminders are deleted.
+    for (const rem of linkedReminders) {
+      if (rem.status === 'completed') {
+        await this.deps.repo.saveReminder({
+          ...rem,
+          sourceMemoryId: null,
+          taskId: rem.taskId && deletedTaskIds.has(rem.taskId) ? null : rem.taskId,
+          updatedAt: nowIso,
+        });
+      } else {
+        await this.deps.repo.deleteReminder(rem.id);
+      }
+    }
+
+    // Detach taskId on any remaining unrelated reminder that pointed to a deleted task
+    if (deletedTaskIds.size > 0) {
+      for (const rem of allReminders) {
+        if (rem.sourceMemoryId === memoryId) continue;
+        if (rem.taskId && deletedTaskIds.has(rem.taskId)) {
+          await this.deps.repo.saveReminder({
+            ...rem,
+            taskId: null,
+            updatedAt: nowIso,
+          });
+        }
+      }
+    }
+
+    // 6. Clean up derived commitments:
+    //    - Fulfilled commitments are preserved and detached (sourceMemoryId = null).
+    //    - Open or cancelled commitments derived from this memory are deleted.
+    for (const cmt of allCommitments) {
+      if (cmt.sourceMemoryId !== memoryId) continue;
+      if (cmt.status === 'fulfilled') {
+        await this.deps.repo.saveCommitment({
+          ...cmt,
+          sourceMemoryId: null,
+        });
+      } else {
+        await this.deps.repo.deleteCommitment(cmt.id);
+      }
+    }
+
+    // 7. Delete memory relations and prune dangling memoryIds from people & projects.
+    for (const rel of relations) {
+      await this.deps.repo.deleteRelation(rel.id);
+    }
+    for (const person of allPeople) {
+      if (!person.memoryIds.includes(memoryId)) continue;
+      await this.deps.repo.savePerson({
+        ...person,
+        memoryIds: person.memoryIds.filter((id) => id !== memoryId),
+        updatedAt: nowIso,
+      });
+    }
+    for (const project of allProjects) {
+      if (!project.memoryIds.includes(memoryId)) continue;
+      await this.deps.repo.saveProject({
+        ...project,
+        memoryIds: project.memoryIds.filter((id) => id !== memoryId),
+        updatedAt: nowIso,
+      });
+    }
+
+    // 8. Delete the memory record itself and evict semantic search embeddings.
     await this.deps.repo.deleteMemory(memoryId);
     await this.indexCoordinator?.removeMemory(memoryId);
   }
@@ -1726,6 +1921,7 @@ export class MukiService {
       relatedPersonId: null,
       dependencyTaskIds: [],
       sourceMemoryId: null,
+      userModified: true,
       createdAt: nowIso,
       updatedAt: nowIso,
       isDemoData: false,
@@ -1740,9 +1936,16 @@ export class MukiService {
   ): Promise<TaskItem> {
     const existing = await this.deps.repo.getTask(taskId);
     if (!existing) throw new NotFoundError('Task', taskId);
+    const hasContentEdit =
+      patch.title !== undefined ||
+      patch.description !== undefined ||
+      patch.priority !== undefined ||
+      patch.dueDate !== undefined ||
+      patch.estimatedMinutes !== undefined;
     const updated: TaskItem = {
       ...existing,
       ...patch,
+      ...(hasContentEdit ? { userModified: true } : {}),
       updatedAt: this.deps.clock.nowIso(),
     };
     await this.deps.repo.saveTask(updated);
@@ -1827,7 +2030,7 @@ export class MukiService {
     if (!reminder) throw new NotFoundError('Reminder', reminderId);
     if (!place) throw new NotFoundError('SavedPlace', placeId);
 
-    const updated: ReminderItem = {
+    const candidate: ReminderItem = {
       ...reminder,
       savedPlaceId: place.id,
       placeLabel: place.label,
@@ -1835,12 +2038,31 @@ export class MukiService {
       clarificationPrompt: null,
       updatedAt: this.deps.clock.nowIso(),
     };
-    await this.deps.repo.saveReminder(updated);
-    await this.deps.geofences.registerPlaceReminder(updated, place);
+
+    // Register geofence BEFORE marking active so permission denial / unsupported platforms never fake active state
+    try {
+      await this.deps.geofences.registerPlaceReminder(candidate, place);
+    } catch (err) {
+      const failed: ReminderItem = {
+        ...reminder,
+        savedPlaceId: place.id,
+        placeLabel: place.label,
+        status: 'needs_clarification',
+        clarificationPrompt:
+          err instanceof Error
+            ? err.message
+            : 'Location triggers are unavailable on this device.',
+        updatedAt: this.deps.clock.nowIso(),
+      };
+      await this.deps.repo.saveReminder(failed);
+      throw err;
+    }
+
+    await this.deps.repo.saveReminder(candidate);
 
     // Resolve clarification on source memory if linked
-    if (updated.sourceMemoryId) {
-      const mem = await this.deps.repo.getMemory(updated.sourceMemoryId);
+    if (candidate.sourceMemoryId) {
+      const mem = await this.deps.repo.getMemory(candidate.sourceMemoryId);
       if (mem) {
         const updatedClars = mem.clarifications.map((c) =>
           c.field === 'location' ? { ...c, resolved: true, resolvedValue: place.label } : c
@@ -1853,7 +2075,7 @@ export class MukiService {
         });
       }
     }
-    return updated;
+    return candidate;
   }
 
   async resolveTimeReminder(reminderId: string, triggerAtIso: string): Promise<ReminderItem> {
@@ -2684,6 +2906,373 @@ export class MukiService {
     };
 
     return validateExportBundle(bundle);
+  }
+
+  /**
+   * Streams a portable v2 ZIP backup archive directly to `writeChunk` (e.g. a native FileHandle)
+   * so large audio vaults never need to hold every recording in JS memory simultaneously.
+   *
+   * Contents:
+   * - `audio/<assetId>.<ext>` for every non-deleted, readable audio recording
+   * - `manifest.json` (versioned schema v2, stripped of device-local URIs, never includes SecureStore API keys)
+   */
+  async streamPortableBackupArchive(
+    writeChunk: (chunk: Uint8Array) => Promise<void>,
+    includeDemo: boolean = false
+  ): Promise<PortableBackupExportSummary> {
+    const rawBundle = await this.exportAllData(includeDemo);
+    const writer = new ZipStreamWriter(writeChunk);
+    const audioEntries: PortableAudioManifestEntry[] = [];
+    let includedAudioCount = 0;
+    let missingAudioCount = 0;
+
+    for (const asset of rawBundle.audioAssets) {
+      if (asset.deletedAt !== null) {
+        audioEntries.push({
+          assetId: asset.id,
+          memoryId: asset.memoryId,
+          archivePath: null,
+          mimeType: asset.mimeType,
+          durationMs: asset.durationMs,
+          sizeBytes: 0,
+          crc32: null,
+          status: 'deleted',
+        });
+        continue;
+      }
+
+      let bytes: Uint8Array | null = null;
+      if (asset.uri && this.deps.audioVault.readAudioBytes) {
+        try {
+          bytes = await this.deps.audioVault.readAudioBytes(asset.uri);
+        } catch {
+          bytes = null;
+        }
+      }
+
+      if (!bytes) {
+        missingAudioCount += 1;
+        audioEntries.push({
+          assetId: asset.id,
+          memoryId: asset.memoryId,
+          archivePath: null,
+          mimeType: asset.mimeType,
+          durationMs: asset.durationMs,
+          sizeBytes: asset.sizeBytes,
+          crc32: null,
+          status: 'missing',
+        });
+        continue;
+      }
+
+      const ext = resolvePortableAudioExtension(asset.uri, asset.mimeType);
+      const archivePath = `audio/${asset.id}.${ext}`;
+      const { crc32, sizeBytes } = await writer.addEntry(archivePath, bytes);
+      includedAudioCount += 1;
+      audioEntries.push({
+        assetId: asset.id,
+        memoryId: asset.memoryId,
+        archivePath,
+        mimeType: asset.mimeType,
+        durationMs: asset.durationMs,
+        sizeBytes,
+        crc32,
+        status: 'included',
+      });
+    }
+
+    // Strip device-local absolute URIs from portable manifest audio metadata
+    const portableBundle: MukiExportBundle = {
+      ...rawBundle,
+      audioAssets: rawBundle.audioAssets.map((a) => ({
+        ...a,
+        uri: '',
+      })),
+    };
+
+    const manifest: PortableBackupManifest = {
+      backupFormatVersion: PORTABLE_BACKUP_FORMAT_VERSION,
+      exportedAt: rawBundle.exportedAt,
+      appVersion: rawBundle.appVersion,
+      secretsExcluded: true,
+      bundle: portableBundle,
+      audioEntries,
+    };
+
+    assertNoSecretsInBackupObject(manifest);
+    validatePortableBackupManifest(manifest);
+
+    const manifestBytes = encodeUtf8(JSON.stringify(manifest, null, 2));
+    await writer.addEntry(BACKUP_MANIFEST_PATH, manifestBytes);
+    await writer.finalize();
+
+    const dateTag = rawBundle.exportedAt.slice(0, 10);
+    return {
+      filename: `muki-backup-v${PORTABLE_BACKUP_FORMAT_VERSION}-${dateTag}.zip`,
+      manifest,
+      includedAudioCount,
+      missingAudioCount,
+    };
+  }
+
+  /**
+   * Builds a portable v2 ZIP backup archive in memory (for Web downloads and tests).
+   */
+  async exportPortableBackupArchive(
+    includeDemo: boolean = false
+  ): Promise<PortableBackupExportSummary & { readonly archiveBytes: Uint8Array }> {
+    const chunks: Uint8Array[] = [];
+    let totalLength = 0;
+    const summary = await this.streamPortableBackupArchive(async (chunk) => {
+      chunks.push(chunk);
+      totalLength += chunk.byteLength;
+    }, includeDemo);
+
+    const archiveBytes = new Uint8Array(totalLength);
+    let offset = 0;
+    for (const chunk of chunks) {
+      archiveBytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+
+    return {
+      ...summary,
+      archiveBytes,
+    };
+  }
+
+  /**
+   * Restores a backup from either:
+   * - a portable v2 ZIP archive (manifest + audio files, with per-file CRC-32 validation), or
+   * - a legacy v1 JSON export string / UTF-8 bytes (100% backward compatible).
+   *
+   * Validates the manifest BEFORE writing any database records. Missing or corrupted
+   * audio files are reported in `warnings` without losing healthy memories or recordings.
+   */
+  async importBackup(input: Uint8Array | string): Promise<BackupImportReport> {
+    const warnings: string[] = [];
+
+    if (typeof input !== 'string' && isZipArchiveBytes(input)) {
+      const zipEntries = inspectZipArchive(input);
+      const manifestEntry = zipEntries.get(BACKUP_MANIFEST_PATH);
+      if (!manifestEntry) {
+        throw new ValidationError('Portable backup ZIP is missing manifest.json.');
+      }
+      if (!manifestEntry.crcValid) {
+        throw new ValidationError(
+          `Portable backup manifest.json is corrupted: ${manifestEntry.error ?? 'CRC mismatch'}`
+        );
+      }
+
+      let rawManifest: unknown;
+      try {
+        rawManifest = JSON.parse(decodeUtf8(manifestEntry.data));
+      } catch {
+        throw new ValidationError('Portable backup manifest.json contains invalid JSON.');
+      }
+
+      const manifest = validatePortableBackupManifest(rawManifest);
+      const bundle = manifest.bundle;
+      const entryByAssetId = new Map(manifest.audioEntries.map((e) => [e.assetId, e]));
+
+      let restoredAudioFiles = 0;
+      let missingAudioFiles = 0;
+      let corruptedAudioFiles = 0;
+
+      // Persist memories and structured records first
+      await this.persistBundleEntities(bundle, { skipAudioAssets: true });
+
+      // Restore audio files into the local persistent audio vault
+      for (const asset of bundle.audioAssets) {
+        const entry = entryByAssetId.get(asset.id);
+        if (asset.deletedAt !== null || entry?.status === 'deleted') {
+          await this.deps.repo.saveAudioAsset({
+            ...asset,
+            uri: '',
+          });
+          continue;
+        }
+
+        if (!entry || entry.status === 'missing' || !entry.archivePath) {
+          missingAudioFiles += 1;
+          warnings.push(`Audio recording "${asset.id}" was missing when this backup was created.`);
+          await this.deps.repo.saveAudioAsset({
+            ...asset,
+            uri: '',
+          });
+          continue;
+        }
+
+        const zipFile = zipEntries.get(entry.archivePath);
+        if (!zipFile) {
+          missingAudioFiles += 1;
+          warnings.push(
+            `Audio file "${entry.archivePath}" listed in manifest was missing from the ZIP archive.`
+          );
+          await this.deps.repo.saveAudioAsset({
+            ...asset,
+            uri: '',
+          });
+          continue;
+        }
+
+        const manifestCrcMatches =
+          entry.crc32 === null || zipFile.actualCrc32 === entry.crc32;
+        if (!zipFile.crcValid || !manifestCrcMatches) {
+          corruptedAudioFiles += 1;
+          warnings.push(
+            `Audio file "${entry.archivePath}" failed integrity check and was skipped.`
+          );
+          await this.deps.repo.saveAudioAsset({
+            ...asset,
+            uri: '',
+          });
+          continue;
+        }
+
+        if (!this.deps.audioVault.importAudioBytes) {
+          missingAudioFiles += 1;
+          warnings.push(
+            `Audio vault on this platform does not support importing binary audio for "${asset.id}".`
+          );
+          await this.deps.repo.saveAudioAsset({
+            ...asset,
+            uri: '',
+          });
+          continue;
+        }
+
+        try {
+          const ext = resolvePortableAudioExtension(entry.archivePath, asset.mimeType);
+          const importedAsset = await this.deps.audioVault.importAudioBytes({
+            id: asset.id,
+            memoryId: asset.memoryId,
+            ext,
+            mimeType: asset.mimeType,
+            bytes: zipFile.data,
+            durationMs: asset.durationMs,
+            waveformSamples: asset.waveformSamples,
+            createdAt: asset.createdAt,
+          });
+          await this.deps.repo.saveAudioAsset(importedAsset);
+          restoredAudioFiles += 1;
+        } catch (err) {
+          corruptedAudioFiles += 1;
+          warnings.push(
+            `Failed to persist audio recording "${asset.id}": ${
+              err instanceof Error ? err.message : 'unknown error'
+            }`
+          );
+          await this.deps.repo.saveAudioAsset({
+            ...asset,
+            uri: '',
+          });
+        }
+      }
+
+      await this.postImportReconcile(bundle);
+
+      return {
+        format: 'zip-v2',
+        importedMemories: bundle.memories.length,
+        importedTasks: bundle.tasks.length,
+        importedReminders: bundle.reminders.length,
+        importedCommitments: bundle.commitments.length,
+        restoredAudioFiles,
+        missingAudioFiles,
+        corruptedAudioFiles,
+        warnings,
+      };
+    }
+
+    // Legacy v1 JSON backup (backward compatibility)
+    const jsonText = typeof input === 'string' ? input : decodeUtf8(input);
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(jsonText);
+    } catch {
+      throw new ValidationError('Backup file is neither a valid ZIP archive nor valid JSON.');
+    }
+
+    const bundle = validateExportBundle(parsedJson);
+    await this.persistBundleEntities(bundle, { skipAudioAssets: false });
+
+    const nonDeletedAudioCount = bundle.audioAssets.filter((a) => a.deletedAt === null).length;
+    if (nonDeletedAudioCount > 0) {
+      warnings.push(
+        `Legacy JSON backup imported ${nonDeletedAudioCount} audio metadata record(s) without raw audio files.`
+      );
+    }
+
+    await this.postImportReconcile(bundle);
+
+    return {
+      format: 'legacy-json-v1',
+      importedMemories: bundle.memories.length,
+      importedTasks: bundle.tasks.length,
+      importedReminders: bundle.reminders.length,
+      importedCommitments: bundle.commitments.length,
+      restoredAudioFiles: 0,
+      missingAudioFiles: nonDeletedAudioCount,
+      corruptedAudioFiles: 0,
+      warnings,
+    };
+  }
+
+  private async persistBundleEntities(
+    bundle: MukiExportBundle,
+    options: { readonly skipAudioAssets: boolean }
+  ): Promise<void> {
+    for (const mem of bundle.memories) {
+      await this.deps.repo.saveMemory(mem);
+    }
+    if (!options.skipAudioAssets) {
+      for (const asset of bundle.audioAssets) {
+        await this.deps.repo.saveAudioAsset(asset);
+      }
+    }
+    for (const rel of bundle.relations) {
+      await this.deps.repo.saveRelation(rel);
+    }
+    for (const task of bundle.tasks) {
+      await this.deps.repo.saveTask(task);
+    }
+    for (const rem of bundle.reminders) {
+      await this.deps.repo.saveReminder(rem);
+    }
+    for (const place of bundle.savedPlaces) {
+      await this.deps.repo.savePlace(place);
+    }
+    for (const person of bundle.people) {
+      await this.deps.repo.savePerson(person);
+    }
+    for (const project of bundle.projects) {
+      await this.deps.repo.saveProject(project);
+    }
+    for (const cmt of bundle.commitments) {
+      await this.deps.repo.saveCommitment(cmt);
+    }
+    for (const lex of bundle.lexiconEntries ?? []) {
+      await this.deps.repo.saveLexiconEntry(lex);
+    }
+  }
+
+  private async postImportReconcile(bundle: MukiExportBundle): Promise<void> {
+    try {
+      await this.reconcileRecurringReminders();
+    } catch {
+      // Non-fatal
+    }
+    try {
+      await this.restoreGeofenceRegistrations();
+    } catch {
+      // Non-fatal
+    }
+    if (this.indexCoordinator) {
+      for (const mem of bundle.memories) {
+        this.indexCoordinator.enqueueIndexMemory(mem).catch(() => {});
+      }
+    }
   }
 
   async wipeAllData(): Promise<void> {

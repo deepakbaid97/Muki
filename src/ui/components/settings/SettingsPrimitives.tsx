@@ -117,16 +117,27 @@ export function SettingsRow({
             {value && (
               <Text
                 numberOfLines={1}
+                ellipsizeMode="tail"
                 style={[styles.rowValue, { color: c.textSecondary, fontFamily: f.sansRegular }]}
               >
                 {value}
               </Text>
             )}
             {chevron === 'forward' && (
-              <Ionicons name="chevron-forward" size={16} color={c.textMuted} />
+              <Ionicons
+                name="chevron-forward"
+                size={16}
+                color={c.textMuted}
+                style={styles.chevronIcon}
+              />
             )}
             {chevron === 'external' && (
-              <Ionicons name="arrow-up-outline" size={15} color={c.textMuted} style={styles.externalArrow} />
+              <Ionicons
+                name="arrow-up-outline"
+                size={15}
+                color={c.textMuted}
+                style={[styles.chevronIcon, styles.externalArrow]}
+              />
             )}
           </View>
         )
@@ -287,6 +298,7 @@ const styles = StyleSheet.create({
   },
   rowTextWrap: {
     flex: 1,
+    minWidth: 0,
     gap: 2,
   },
   rowLabel: {
@@ -304,11 +316,18 @@ const styles = StyleSheet.create({
   rowTrailing: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'flex-end',
+    flexShrink: 1,
     gap: 6,
     maxWidth: '46%',
   },
   rowValue: {
     fontSize: 14,
+    flexShrink: 1,
+    textAlign: 'right',
+  },
+  chevronIcon: {
+    flexShrink: 0,
   },
   externalArrow: {
     transform: [{ rotate: '45deg' }],

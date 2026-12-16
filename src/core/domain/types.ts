@@ -151,6 +151,8 @@ export interface TaskItem {
   readonly relatedPersonId: string | null;
   readonly dependencyTaskIds: readonly string[];
   readonly sourceMemoryId: string | null;
+  /** True when the user created or explicitly edited this task's content/schedule so memory deletion preserves it. */
+  readonly userModified?: boolean;
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly isDemoData: boolean;
@@ -240,7 +242,8 @@ export interface CommitmentRecord {
   readonly personName: string | null;
   readonly dueDate: string | null;
   readonly status: 'open' | 'fulfilled' | 'cancelled';
-  readonly sourceMemoryId: string;
+  /** Linked source memory ID, or null if detached when the source memory was deleted after fulfillment. */
+  readonly sourceMemoryId: string | null;
   readonly createdAt: string;
   readonly isDemoData: boolean;
 }

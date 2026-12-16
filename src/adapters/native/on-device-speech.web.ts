@@ -12,6 +12,25 @@ export interface LiveOnDeviceSpeechHandle {
   readonly abort: () => void;
 }
 
+export interface OnDeviceSpeechStatus {
+  readonly modulePresent: boolean;
+  readonly recognitionAvailable: boolean;
+  readonly strictOfflineSupported: boolean;
+  readonly reason: string | null;
+}
+
+export const STRICT_OFFLINE_UNAVAILABLE_MESSAGE =
+  'Strict offline dictation is not supported in web browsers.';
+
+export function getOnDeviceSpeechStatus(): OnDeviceSpeechStatus {
+  return {
+    modulePresent: false,
+    recognitionAvailable: false,
+    strictOfflineSupported: false,
+    reason: STRICT_OFFLINE_UNAVAILABLE_MESSAGE,
+  };
+}
+
 export function isOnDeviceSpeechAvailable(): boolean {
   return false;
 }
