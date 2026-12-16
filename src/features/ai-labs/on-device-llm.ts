@@ -265,7 +265,7 @@ export async function classifyWithOnDeviceLlm(
       res = await cachedCtx.completion({
         messages,
         n_predict: 320,
-        temperature: 0.1,
+        temperature: 0,
         response_format: {
           type: 'json_schema',
           json_schema: {
@@ -280,7 +280,7 @@ export async function classifyWithOnDeviceLlm(
       res = await cachedCtx.completion({
         messages,
         n_predict: 320,
-        temperature: 0.1,
+        temperature: 0,
         response_format: { type: 'json_object' },
       });
     }

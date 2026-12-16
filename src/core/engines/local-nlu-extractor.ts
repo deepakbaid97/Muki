@@ -16,6 +16,7 @@ import { formatLocalDateTimeIso, formatLocalDateYmd } from './recurrence-engine'
 import { ExtractionProvider } from '../ports/interfaces';
 import { validateExtractionResult } from '../security/privacy-guard';
 import { contentTokens } from './text-utils';
+import { repairSpokenSelfCorrections } from '../intent/speech-repair';
 
 const WEEKDAYS: Record<string, number> = {
   sunday: 0,
@@ -57,12 +58,13 @@ function addDays(base: Date, days: number): Date {
  * for clean NLU parsing without mutating the user's raw saved transcript.
  */
 export function normalizeSpeechForParsing(text: string): string {
-  return text
+  const cleaned = text
     .replace(/\b(\d{1,2}(?::\d{2})?)\s*a\.?\s*m\.?(?=\s|[.,!?]|$)/gi, '$1 am')
     .replace(/\b(\d{1,2}(?::\d{2})?)\s*p\.?\s*m\.?(?=\s|[.,!?]|$)/gi, '$1 pm')
     .replace(/,?\s*\b(?:uh|um|umm|uhh|er)\b,?/gi, ' ')
-    .replace(/\s+/g, ' ' )
+    .replace(/\s+/g, ' ')
     .trim();
+  return repairSpokenSelfCorrections(cleaned);
 }
 
 function parseTimeOfDay(text: string): { hour: number; minute: number } | null {
@@ -453,7 +455,7 @@ function parseListAddition(text: string): ExtractedListAdditionDraft | null {
   const rawItems = match[1]!.trim();
   const rawListName = match[2]!.trim();
   const items = rawItems
-    .split(/\s*,\s*|\s+and\s+|\s*&\s*/i)
+    .split(/\s*,\s*and\s+|\s*,\s*&\s*|\s*,\s*|\s+and\s+|\s*&\s*/i)
     .map((item) => item.replace(/^(?:some|a|an|the)\s+/i, '').replace(/[.!?]+$/, '').trim())
     .filter((item) => item.length > 0);
   if (items.length === 0) return null;
@@ -823,7 +825,7 @@ export class LocalNluExtractor implements ExtractionProvider {
         }
         secondaryCategories.add('reminder');
         secondaryCategories.add('task');
-      } else if (/\bremind\s+me\b/i.test(cLower)) {
+      } else if (/\b(?:remind\s+me|set\s+(?:a|an)\s+(?:reminder|alarm)|add\s+a\s+reminder)\b/i.test(cLower)) {
         const actionTitle = cleanActionTitle(clause);
         const needsClarification = cTemporal.isAmbiguous || cTemporal.triggerAt === null;
         const clarificationPrompt = needsClarification

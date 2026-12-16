@@ -36,15 +36,30 @@ function titlesOverlap(a: string, b: string): boolean {
   return shared / minSize >= 0.5;
 }
 
+function isNoisyOrTruncatedTitle(title: string): boolean {
+  const t = title.trim();
+  if (!t) return true;
+  if (t.endsWith('...') || t.length > 52) return true;
+  if (t.split(/\s+/).length >= 9) return true;
+  if (/^(?:so|well|can you|could you|remind me|today my|to)\b/i.test(t)) return true;
+  return false;
+}
+
 function isCleanerTitle(candidate: string, existing: string): boolean {
   const c = candidate.trim();
   const e = existing.trim();
   if (!c) return false;
+  if (isNoisyOrTruncatedTitle(e) && !isNoisyOrTruncatedTitle(c)) return true;
   if (e.endsWith('...') && !c.endsWith('...')) return true;
   if (/^(?:so|well|can you|could you|remind me|today my|to)\b/i.test(e) && !/^(?:so|well|can you|could you|to)\b/i.test(c)) {
     return true;
   }
   return c.length >= 4 && c.length < e.length - 8;
+}
+
+function sameCalendarDay(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  return a.slice(0, 10) === b.slice(0, 10);
 }
 
 export interface FuseStructuredIntentInput {
@@ -73,7 +88,16 @@ export function fuseStructuredIntentPlan(input: FuseStructuredIntentInput): Extr
   // 1. Fuse tasks with deduplication + cleaner title upgrades
   const mergedTasks: ExtractedTaskDraft[] = base.tasks.map((t) => ({ ...t }));
   for (const llmTask of grounded.tasks) {
-    const existingIdx = mergedTasks.findIndex((bt) => titlesOverlap(bt.title, llmTask.title));
+    const existingIdx = mergedTasks.findIndex(
+      (bt) =>
+        titlesOverlap(bt.title, llmTask.title) ||
+        (bt.dueDate !== null &&
+          llmTask.dueDate !== null &&
+          bt.dueDate === llmTask.dueDate &&
+          (bt.recurrence ?? 'none') === (llmTask.recurrence ?? 'none') &&
+          (isNoisyOrTruncatedTitle(bt.title) ||
+            (mergedTasks.length === 1 && grounded.tasks.length === 1)))
+    );
     if (existingIdx >= 0) {
       const existing = mergedTasks[existingIdx]!;
       mergedTasks[existingIdx] = {
@@ -97,7 +121,12 @@ export function fuseStructuredIntentPlan(input: FuseStructuredIntentInput): Extr
     const existingIdx = mergedReminders.findIndex(
       (br) =>
         titlesOverlap(br.title, llmRem.title) ||
-        (br.triggerAt && llmRem.triggerAt && br.triggerAt === llmRem.triggerAt)
+        (br.triggerAt && llmRem.triggerAt && br.triggerAt === llmRem.triggerAt) ||
+        (br.recurrence !== 'none' &&
+          br.recurrence === llmRem.recurrence &&
+          sameCalendarDay(br.triggerAt, llmRem.triggerAt) &&
+          (isNoisyOrTruncatedTitle(br.title) ||
+            (mergedReminders.length === 1 && grounded.reminders.length === 1)))
     );
     if (existingIdx >= 0) {
       const existing = mergedReminders[existingIdx]!;

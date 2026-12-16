@@ -28,3 +28,5 @@ export type { GroundIntentInput, GroundedIntentPlan } from './intent-grounder';
 
 export { fuseStructuredIntentPlan } from './intent-fusion';
 export type { FuseStructuredIntentInput } from './intent-fusion';
+
+export { repairSpokenSelfCorrections } from './speech-repair';
