@@ -116,65 +116,162 @@ export function removeChecklistItem(
   };
 }
 
+function singularizeToken(token: string): string {
+  if (token.length <= 3) return token;
+  if (token.endsWith('ies') && token.length > 4) {
+    return `${token.slice(0, -3)}y`;
+  }
+  if (/(?:ches|shes|xes|zes|oes)$/.test(token) && token.length > 4) {
+    return token.slice(0, -2);
+  }
+  if (token.endsWith('s') && !token.endsWith('ss') && !token.endsWith('us') && !token.endsWith('is')) {
+    return token.slice(0, -1);
+  }
+  return token;
+}
+
+export function tokenizeChecklistPhrase(text: string): string[] {
+  return normalizeItemKey(text)
+    .split(/\s+/)
+    .filter(Boolean)
+    .map(singularizeToken);
+}
+
+export interface AmbiguousListMatch {
+  readonly spoken: string;
+  readonly candidates: readonly string[];
+}
+
+export interface VoiceListUpdateOutcome {
+  readonly widget: ChecklistNoteWidget;
+  readonly matchedCount: number;
+  readonly matchedItems: readonly string[];
+  readonly ambiguousMatches: readonly AmbiguousListMatch[];
+  readonly unmatchedItems: readonly string[];
+}
+
 /**
- * Matches spoken item names (e.g. "bought milk and eggs", "remove eggs") against checklist rows.
- * When `mode === 'check'`, marks matched rows checked; when `mode === 'remove'`, deletes them.
+ * Matches spoken item names (e.g. "bought milk and eggs", "remove eggs") against checklist rows
+ * using strictly normalized exact + whole-token matching (NEVER mid-word substring matching,
+ * so "tea" never matches "steak" and "ham" never matches "shampoo").
+ *
+ * When a spoken phrase matches multiple items ambiguously (e.g. "milk" when both
+ * "Almond milk" and "Oat milk" exist), leaves both untouched and returns `ambiguousMatches`
+ * so Muki can ask the user for clarification instead of guessing.
  */
 export function applyVoiceListUpdate(
   widget: ChecklistNoteWidget,
   spokenItems: readonly string[],
   mode: 'check' | 'remove',
   nowIso: string
-): { readonly widget: ChecklistNoteWidget; readonly matchedCount: number } {
-  const keys = spokenItems.map(normalizeItemKey).filter(Boolean);
-  if (keys.length === 0) return { widget, matchedCount: 0 };
+): VoiceListUpdateOutcome {
+  const cleanedSpoken = spokenItems.map((s) => s.trim()).filter(Boolean);
+  if (cleanedSpoken.length === 0) {
+    return {
+      widget,
+      matchedCount: 0,
+      matchedItems: [],
+      ambiguousMatches: [],
+      unmatchedItems: [],
+    };
+  }
 
-  let matchedCount = 0;
-  const matchesKey = (itemText: string): boolean => {
-    const itemKey = normalizeItemKey(itemText);
-    return keys.some(
-      (k) =>
-        itemKey === k ||
-        itemKey.includes(k) ||
-        k.includes(itemKey)
-    );
-  };
+  const eligibleItems = widget.data.items.filter((it) => (mode === 'check' ? !it.checked : true));
+  const itemEntries = eligibleItems.map((item) => {
+    const tokens = tokenizeChecklistPhrase(item.text);
+    return {
+      item,
+      tokens,
+      tokenSet: new Set(tokens),
+      exactKey: tokens.join(' '),
+    };
+  });
+
+  const matchedIds = new Set<string>();
+  const matchedItems: string[] = [];
+  const ambiguousMatches: AmbiguousListMatch[] = [];
+  const unmatchedItems: string[] = [];
+
+  for (const spoken of cleanedSpoken) {
+    const spokenTokens = tokenizeChecklistPhrase(spoken);
+    if (spokenTokens.length === 0) continue;
+    const spokenExact = spokenTokens.join(' ');
+    const spokenSet = new Set(spokenTokens);
+
+    // Tier 1: Exact normalized token-sequence match (confidence 1.0)
+    const exactHits = itemEntries.filter((e) => e.exactKey === spokenExact);
+    if (exactHits.length === 1) {
+      const hit = exactHits[0]!;
+      if (!matchedIds.has(hit.item.id)) {
+        matchedIds.add(hit.item.id);
+        matchedItems.push(hit.item.text);
+      }
+      continue;
+    }
+
+    // Tier 2: Whole-token subset match (every spoken token is a complete word in item, or vice versa)
+    const tokenHits = itemEntries.filter((e) => {
+      if (e.tokens.length === 0) return false;
+      const spokenSubsetOfItem = spokenTokens.every((tok) => e.tokenSet.has(tok));
+      const itemSubsetOfSpoken = e.tokens.every((tok) => spokenSet.has(tok));
+      return spokenSubsetOfItem || itemSubsetOfSpoken;
+    });
+
+    if (tokenHits.length === 1) {
+      const hit = tokenHits[0]!;
+      if (!matchedIds.has(hit.item.id)) {
+        matchedIds.add(hit.item.id);
+        matchedItems.push(hit.item.text);
+      }
+    } else if (tokenHits.length > 1) {
+      ambiguousMatches.push({
+        spoken,
+        candidates: tokenHits.map((h) => h.item.text),
+      });
+    } else {
+      unmatchedItems.push(spoken);
+    }
+  }
+
+  if (matchedIds.size === 0) {
+    return {
+      widget,
+      matchedCount: 0,
+      matchedItems: [],
+      ambiguousMatches,
+      unmatchedItems,
+    };
+  }
 
   if (mode === 'remove') {
-    const kept = widget.data.items.filter((it) => {
-      if (matchesKey(it.text)) {
-        matchedCount += 1;
-        return false;
-      }
-      return true;
-    });
-    if (matchedCount === 0) return { widget, matchedCount: 0 };
+    const kept = widget.data.items.filter((it) => !matchedIds.has(it.id));
     return {
       widget: {
         ...widget,
         updatedAt: nowIso,
         data: { ...widget.data, items: kept },
       },
-      matchedCount,
+      matchedCount: matchedIds.size,
+      matchedItems,
+      ambiguousMatches,
+      unmatchedItems,
     };
   }
 
-  const updated = widget.data.items.map((it) => {
-    if (matchesKey(it.text) && !it.checked) {
-      matchedCount += 1;
-      return { ...it, checked: true, checkedAt: nowIso };
-    }
-    return it;
-  });
+  const updated = widget.data.items.map((it) =>
+    matchedIds.has(it.id) ? { ...it, checked: true, checkedAt: nowIso } : it
+  );
 
-  if (matchedCount === 0) return { widget, matchedCount: 0 };
   return {
     widget: {
       ...widget,
       updatedAt: nowIso,
       data: { ...widget.data, items: updated },
     },
-    matchedCount,
+    matchedCount: matchedIds.size,
+    matchedItems,
+    ambiguousMatches,
+    unmatchedItems,
   };
 }
 
@@ -200,12 +297,13 @@ export function completeScheduleWidget(
 ): ScheduleNoteWidget {
   const nowIso = now.toISOString();
   if (widget.data.recurrence !== 'none') {
+    const anchorDay = widget.data.recurrenceAnchorDay;
     const nextTrigger = widget.data.triggerAt
-      ? computeNextOccurrence(widget.data.triggerAt, widget.data.recurrence, now)
+      ? computeNextOccurrence(widget.data.triggerAt, widget.data.recurrence, now, anchorDay)
       : null;
     const nextDueDate =
       nextTrigger?.slice(0, 10) ??
-      computeNextDueDateYmd(widget.data.dueDate, widget.data.recurrence, now);
+      computeNextDueDateYmd(widget.data.dueDate, widget.data.recurrence, now, anchorDay);
     return {
       ...widget,
       updatedAt: nowIso,

@@ -48,6 +48,7 @@ import {
   computeNextOccurrence,
   computeSnoozedTriggerIso,
   computeTomorrowMorningIso,
+  parseLocalDateTime,
 } from '../engines/recurrence-engine';
 import { RelationSuggester } from '../engines/relation-suggester';
 import { contentTokens } from '../engines/text-utils';
@@ -176,6 +177,100 @@ export class MukiService {
 
   async initialize(): Promise<void> {
     await this.deps.repo.initialize();
+    await this.reconcileRecurringReminders();
+  }
+
+  /**
+   * Reconciles all recurring reminders against current wall-clock time so missed,
+   * ignored, or expired-snooze notifications never permanently stop future occurrences.
+   *
+   * Strictly separates schedule progression (`triggerAt`) from user completion tracking
+   * (`lastCompletedAt` is NEVER mutated during automatic roll-forward).
+   */
+  async reconcileRecurringReminders(): Promise<number> {
+    const now = this.deps.clock.now();
+    const nowIso = this.deps.clock.nowIso();
+    const allReminders = await this.deps.repo.listReminders({ includeDemo: true });
+    let updatedCount = 0;
+
+    for (const reminder of allReminders) {
+      if (reminder.isDemoData) continue;
+      if (reminder.triggerType !== 'time' || reminder.recurrence === 'none') continue;
+      if (reminder.status !== 'active' && reminder.status !== 'snoozed') continue;
+
+      const anchorDay =
+        reminder.recurrence === 'monthly'
+          ? reminder.recurrenceAnchorDay ??
+            parseLocalDateTime(reminder.baseTriggerAt ?? reminder.triggerAt)?.getDate()
+          : undefined;
+
+      // Case 1: Snoozed recurring reminder whose snooze time has already fired/passed ->
+      // restore the canonical recurring schedule from `baseTriggerAt` (never drift!).
+      if (reminder.status === 'snoozed') {
+        const snoozeDate = parseLocalDateTime(reminder.snoozedUntil ?? reminder.triggerAt);
+        if (snoozeDate && snoozeDate.getTime() <= now.getTime()) {
+          const scheduleBase = reminder.baseTriggerAt ?? reminder.triggerAt;
+          const baseDate = parseLocalDateTime(scheduleBase);
+          const nextTrigger =
+            baseDate && baseDate.getTime() > now.getTime()
+              ? scheduleBase
+              : computeNextOccurrence(scheduleBase, reminder.recurrence, now, anchorDay);
+
+          const restored: ReminderItem = {
+            ...reminder,
+            triggerAt: nextTrigger,
+            baseTriggerAt: null,
+            snoozedUntil: null,
+            status: 'active',
+            ...(anchorDay !== undefined ? { recurrenceAnchorDay: anchorDay } : {}),
+            updatedAt: nowIso,
+          };
+          await this.deps.repo.saveReminder(restored);
+          if (restored.triggerAt) {
+            await this.deps.notifications.scheduleReminder(restored);
+          }
+          await this.syncScheduleWidgetsForReminder(restored);
+          updatedCount += 1;
+        }
+        continue;
+      }
+
+      // Case 2: Active recurring reminder whose occurrence was missed/ignored (`triggerAt <= now`) ->
+      // advance schedule strictly past `now` WITHOUT changing `lastCompletedAt`.
+      const triggerDate = parseLocalDateTime(reminder.triggerAt);
+      if (triggerDate && triggerDate.getTime() <= now.getTime()) {
+        const nextTrigger = computeNextOccurrence(
+          reminder.triggerAt,
+          reminder.recurrence,
+          now,
+          anchorDay
+        );
+        if (nextTrigger && nextTrigger !== reminder.triggerAt) {
+          const rolled: ReminderItem = {
+            ...reminder,
+            triggerAt: nextTrigger,
+            baseTriggerAt: null,
+            snoozedUntil: null,
+            status: 'active',
+            ...(anchorDay !== undefined ? { recurrenceAnchorDay: anchorDay } : {}),
+            updatedAt: nowIso,
+          };
+          await this.deps.repo.saveReminder(rolled);
+          await this.deps.notifications.scheduleReminder(rolled);
+          await this.syncScheduleWidgetsForReminder(rolled);
+          updatedCount += 1;
+        }
+      } else if (
+        triggerDate &&
+        (reminder.recurrence === 'biweekly' ||
+          (reminder.recurrence === 'monthly' && (anchorDay ?? triggerDate.getDate()) > 28))
+      ) {
+        // Keep the 4-occurrence rolling DATE window topped up on foreground/startup
+        await this.deps.notifications.scheduleReminder(reminder);
+      }
+    }
+
+    return updatedCount;
   }
 
   async getSchemaVersion(): Promise<number> {
@@ -686,11 +781,44 @@ export class MukiService {
           );
           if (!cl) continue;
           const applied = applyVoiceListUpdate(cl, items, action, nowIso);
-          if (applied.matchedCount > 0) {
+
+          const listClarifications = [
+            ...applied.ambiguousMatches.map((amb, idx) => ({
+              id: `clar_list_amb_${idx + 1}_${this.deps.ids.nextId('c')}`,
+              field: 'category' as const,
+              prompt: `Which item did you mean for "${amb.spoken}" on ${cl.data.listName}: ${amb.candidates
+                .map((c) => `"${c}"`)
+                .join(' or ')}?`,
+              rawPhrase: amb.spoken,
+              resolved: false,
+            })),
+            ...(listName && applied.matchedCount === 0 && applied.unmatchedItems.length > 0
+              ? applied.unmatchedItems.map((unmatched, idx) => ({
+                  id: `clar_list_unmatched_${idx + 1}_${this.deps.ids.nextId('c')}`,
+                  field: 'category' as const,
+                  prompt: `Couldn't confidently match "${unmatched}" on your ${cl.data.listName}. Please check the list and update manually.`,
+                  rawPhrase: unmatched,
+                  resolved: false,
+                }))
+              : []),
+          ];
+
+          if (applied.matchedCount > 0 || listClarifications.length > 0) {
             const updatedMem: Memory = {
               ...targetMem,
-              content: formatChecklistToBulletContent(applied.widget),
-              widgets: replaceNoteWidget(targetMem.widgets, applied.widget),
+              content:
+                applied.matchedCount > 0
+                  ? formatChecklistToBulletContent(applied.widget)
+                  : targetMem.content,
+              widgets:
+                applied.matchedCount > 0
+                  ? replaceNoteWidget(targetMem.widgets, applied.widget)
+                  : targetMem.widgets,
+              clarifications:
+                listClarifications.length > 0
+                  ? [...targetMem.clarifications, ...listClarifications]
+                  : targetMem.clarifications,
+              needsReview: targetMem.needsReview || listClarifications.length > 0,
               updatedAt: nowIso,
             };
             await this.deps.repo.saveMemory(updatedMem);
@@ -704,10 +832,14 @@ export class MukiService {
                 ...workingMemory,
                 title: `${cl.data.listName} (Voice update)`,
                 category: 'note',
-                aiSummary: `${action === 'remove' ? 'Removed from' : 'Checked off on'} ${cl.data.listName}: ${items.join(', ')}.`,
+                aiSummary:
+                  applied.matchedCount > 0
+                    ? `${action === 'remove' ? 'Removed from' : 'Checked off on'} ${cl.data.listName}: ${applied.matchedItems.join(', ')}.`
+                    : `Needs clarification on ${cl.data.listName}: ${items.join(', ')}.`,
+                clarifications: listClarifications,
+                needsReview: listClarifications.length > 0,
                 processingStatus: 'processed',
                 processingError: null,
-                needsReview: false,
                 updatedAt: nowIso,
               });
             }
@@ -793,6 +925,10 @@ export class MukiService {
       // Create Tasks
       const createdTasks: TaskItem[] = [];
       for (const td of extracted.tasks) {
+        const taskAnchorDay =
+          td.recurrence === 'monthly'
+            ? td.recurrenceAnchorDay ?? parseLocalDateTime(td.dueDate)?.getDate()
+            : undefined;
         const task: TaskItem = {
           id: this.deps.ids.nextId('tsk'),
           title: td.title,
@@ -801,6 +937,7 @@ export class MukiService {
           priority: td.priority,
           dueDate: td.dueDate,
           ...(td.recurrence && td.recurrence !== 'none' ? { recurrence: td.recurrence } : {}),
+          ...(taskAnchorDay !== undefined ? { recurrenceAnchorDay: taskAnchorDay } : {}),
           estimatedMinutes: td.estimatedMinutes,
           relatedProjectId: td.projectName
             ? (projectIdByName.get(td.projectName.toLowerCase()) ?? null)
@@ -829,12 +966,26 @@ export class MukiService {
             ) ?? null
           : null;
 
+        const remAnchorDay =
+          rd.recurrence === 'monthly'
+            ? rd.recurrenceAnchorDay ?? parseLocalDateTime(rd.triggerAt)?.getDate()
+            : undefined;
+
+        // Explicit reminder-to-task association: never blindly attach every reminder to createdTasks[0]
+        const linkedTask =
+          typeof rd.linkedTaskIndex === 'number'
+            ? createdTasks[rd.linkedTaskIndex] ?? null
+            : createdTasks.find(
+                (t) => t.title.trim().toLowerCase() === rd.title.trim().toLowerCase()
+              ) ?? null;
+
         const reminder: ReminderItem = {
           id: this.deps.ids.nextId('rem'),
           title: rd.title,
           triggerType: rd.triggerType,
           triggerAt: rd.triggerAt,
           recurrence: rd.recurrence,
+          ...(remAnchorDay !== undefined ? { recurrenceAnchorDay: remAnchorDay } : {}),
           leadMinutes: 0,
           locationEvent: rd.locationEvent,
           savedPlaceId: matchedPlace?.id ?? null,
@@ -843,7 +994,7 @@ export class MukiService {
           snoozedUntil: null,
           clarificationPrompt: rd.clarificationPrompt,
           sourceMemoryId: workingMemory.id,
-          taskId: createdTasks[0]?.id ?? null,
+          taskId: linkedTask?.id ?? null,
           createdAt: nowIso,
           updatedAt: nowIso,
           isDemoData: workingMemory.isDemoData,
@@ -1604,15 +1755,21 @@ export class MukiService {
 
     // Completing a recurring task advances its dueDate to the next occurrence instead of closing it permanently
     if (status === 'completed' && existing.recurrence && existing.recurrence !== 'none') {
+      const anchorDay =
+        existing.recurrence === 'monthly'
+          ? existing.recurrenceAnchorDay ?? parseLocalDateTime(existing.dueDate)?.getDate()
+          : undefined;
       const nextDueDate = computeNextDueDateYmd(
         existing.dueDate,
         existing.recurrence,
-        this.deps.clock.now()
+        this.deps.clock.now(),
+        anchorDay
       );
       const advanced: TaskItem = {
         ...existing,
         status: 'todo',
         dueDate: nextDueDate,
+        ...(anchorDay !== undefined ? { recurrenceAnchorDay: anchorDay } : {}),
         updatedAt: this.deps.clock.nowIso(),
       };
       await this.deps.repo.saveTask(advanced);
@@ -1727,10 +1884,17 @@ export class MukiService {
         ? computeTomorrowMorningIso(now, 9)
         : computeSnoozedTriggerIso(preset, now);
 
+    // Preserve the original canonical recurring schedule timestamp before applying snooze
+    const preservedBaseTriggerAt =
+      reminder.recurrence !== 'none'
+        ? reminder.baseTriggerAt ?? reminder.triggerAt
+        : reminder.baseTriggerAt ?? null;
+
     const updated: ReminderItem = {
       ...reminder,
       status: 'snoozed',
       snoozedUntil: nextTrigger,
+      baseTriggerAt: preservedBaseTriggerAt,
       triggerAt: reminder.triggerType === 'time' ? nextTrigger : reminder.triggerAt,
       updatedAt: nowIso,
     };
@@ -1748,12 +1912,26 @@ export class MukiService {
     const now = this.deps.clock.now();
     const nowIso = this.deps.clock.nowIso();
 
-    // Recurring reminders advance to their next occurrence and re-arm the OS notification
+    // Recurring reminders advance from their original canonical schedule (`baseTriggerAt ?? triggerAt`),
+    // record explicit completion in `lastCompletedAt`, and re-arm the OS notification.
     if (reminder.recurrence !== 'none' && reminder.triggerType === 'time') {
-      const nextTrigger = computeNextOccurrence(reminder.triggerAt, reminder.recurrence, now);
+      const scheduleBase = reminder.baseTriggerAt ?? reminder.triggerAt;
+      const anchorDay =
+        reminder.recurrence === 'monthly'
+          ? reminder.recurrenceAnchorDay ?? parseLocalDateTime(scheduleBase)?.getDate()
+          : undefined;
+      const nextTrigger = computeNextOccurrence(
+        scheduleBase,
+        reminder.recurrence,
+        now,
+        anchorDay
+      );
       const advanced: ReminderItem = {
         ...reminder,
         triggerAt: nextTrigger,
+        baseTriggerAt: null,
+        lastCompletedAt: nowIso,
+        ...(anchorDay !== undefined ? { recurrenceAnchorDay: anchorDay } : {}),
         status: 'active',
         snoozedUntil: null,
         updatedAt: nowIso,
@@ -1768,6 +1946,7 @@ export class MukiService {
           await this.deps.repo.saveTask({
             ...linkedTask,
             dueDate: nextTrigger.slice(0, 10),
+            ...(anchorDay !== undefined ? { recurrenceAnchorDay: anchorDay } : {}),
             status: 'todo',
             updatedAt: nowIso,
           });
@@ -1781,6 +1960,8 @@ export class MukiService {
       ...reminder,
       status: 'completed',
       snoozedUntil: null,
+      baseTriggerAt: null,
+      lastCompletedAt: nowIso,
       updatedAt: nowIso,
     };
     await this.deps.repo.saveReminder(updated);
@@ -1797,9 +1978,14 @@ export class MukiService {
     const reminder = await this.deps.repo.getReminder(reminderId);
     if (!reminder) throw new NotFoundError('Reminder', reminderId);
     const nowIso = this.deps.clock.nowIso();
+    const anchorDay =
+      recurrence === 'monthly'
+        ? reminder.recurrenceAnchorDay ?? parseLocalDateTime(reminder.triggerAt)?.getDate()
+        : undefined;
     const updated: ReminderItem = {
       ...reminder,
       recurrence,
+      recurrenceAnchorDay: anchorDay,
       status: reminder.status === 'completed' && recurrence !== 'none' ? 'active' : reminder.status,
       updatedAt: nowIso,
     };
@@ -2254,6 +2440,9 @@ export class MukiService {
           triggerAt: reminder.triggerAt,
           dueDate: reminder.triggerAt ? reminder.triggerAt.slice(0, 10) : w.data.dueDate,
           recurrence: reminder.recurrence,
+          ...(reminder.recurrenceAnchorDay !== undefined
+            ? { recurrenceAnchorDay: reminder.recurrenceAnchorDay }
+            : {}),
           status:
             reminder.status === 'snoozed'
               ? 'snoozed'
@@ -2261,6 +2450,7 @@ export class MukiService {
                 ? 'completed'
                 : 'active',
           snoozedUntil: reminder.snoozedUntil,
+          lastCompletedAt: reminder.lastCompletedAt ?? w.data.lastCompletedAt ?? null,
         },
       };
     });

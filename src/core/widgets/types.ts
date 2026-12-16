@@ -31,6 +31,7 @@ export interface ScheduleWidgetData {
   readonly triggerAt: string | null;
   readonly dueDate: string | null;
   readonly recurrence: ReminderRecurrence;
+  readonly recurrenceAnchorDay?: number;
   readonly reminderId: string | null;
   readonly taskId: string | null;
   readonly status: 'active' | 'snoozed' | 'completed';
@@ -89,6 +90,7 @@ export const ScheduleWidgetDataSchema = z.object({
   triggerAt: z.string().nullable(),
   dueDate: z.string().nullable(),
   recurrence: z.enum(RECURRENCE_VALUES),
+  recurrenceAnchorDay: z.number().int().min(1).max(31).optional(),
   reminderId: z.string().nullable(),
   taskId: z.string().nullable(),
   status: z.enum(['active', 'snoozed', 'completed']),

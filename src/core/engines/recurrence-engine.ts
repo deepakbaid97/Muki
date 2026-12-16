@@ -84,16 +84,24 @@ function stepDateOnce(current: Date, recurrence: ReminderRecurrence, anchorDay: 
 
 /**
  * Advances a recurring reminder timestamp strictly past both its current trigger and `now`.
- * Preserves local wall-clock hour/minute and safely clamps month-end dates (e.g. Jan 31 -> Feb 28).
+ * Preserves local wall-clock hour/minute and the original monthly `anchorDay` across
+ * consecutive months (e.g. Jan 31 -> Feb 28/29 -> Mar 31 -> Apr 30 -> May 31).
  */
 export function computeNextOccurrence(
   currentIso: string | null | undefined,
   recurrence: ReminderRecurrence,
-  now: Date = new Date()
+  now: Date = new Date(),
+  preferredAnchorDay?: number
 ): string | null {
   if (recurrence === 'none') return null;
   const base = parseLocalDateTime(currentIso) ?? new Date(now.getTime());
-  const anchorDay = base.getDate();
+  const anchorDay =
+    typeof preferredAnchorDay === 'number' &&
+    Number.isInteger(preferredAnchorDay) &&
+    preferredAnchorDay >= 1 &&
+    preferredAnchorDay <= 31
+      ? preferredAnchorDay
+      : base.getDate();
 
   let candidate = stepDateOnce(base, recurrence, anchorDay);
   if (!candidate) return null;
@@ -115,12 +123,13 @@ export function computeNextOccurrence(
 export function computeNextDueDateYmd(
   currentYmd: string | null | undefined,
   recurrence: ReminderRecurrence,
-  now: Date = new Date()
+  now: Date = new Date(),
+  preferredAnchorDay?: number
 ): string | null {
   if (recurrence === 'none') return null;
   const baseIso = currentYmd ? `${currentYmd.slice(0, 10)}T12:00:00` : formatLocalDateTimeIso(now);
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-  const nextIso = computeNextOccurrence(baseIso, recurrence, startOfToday);
+  const nextIso = computeNextOccurrence(baseIso, recurrence, startOfToday, preferredAnchorDay);
   return nextIso ? nextIso.slice(0, 10) : null;
 }
 
@@ -145,7 +154,8 @@ const SHORT_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as cons
 
 export function formatRecurrenceBadge(
   recurrence: ReminderRecurrence | undefined | null,
-  triggerAt?: string | null
+  triggerAt?: string | null,
+  anchorDay?: number
 ): string | null {
   if (!recurrence || recurrence === 'none') return null;
   switch (recurrence) {
@@ -163,6 +173,9 @@ export function formatRecurrenceBadge(
     case 'biweekly':
       return 'Every 2 wks';
     case 'monthly': {
+      if (typeof anchorDay === 'number' && anchorDay >= 1 && anchorDay <= 31) {
+        return `Monthly · ${ordinalDay(anchorDay)}`;
+      }
       const parsed = parseLocalDateTime(triggerAt);
       if (parsed) {
         return `Monthly · ${ordinalDay(parsed.getDate())}`;

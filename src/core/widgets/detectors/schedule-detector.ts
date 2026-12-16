@@ -40,7 +40,7 @@ export const scheduleWidgetPlugin: WidgetDetectorPlugin<'schedule', ScheduleWidg
 
       // High precision: recurring routines (0.95), relative timers (0.92), explicit timed reminders (0.86)
       const confidence = isRecurring ? 0.95 : isRelativeTimer ? 0.92 : 0.86;
-      const badge = formatRecurrenceBadge(rem.recurrence, rem.triggerAt);
+      const badge = formatRecurrenceBadge(rem.recurrence, rem.triggerAt, rem.recurrenceAnchorDay);
 
       candidates.push({
         type: 'schedule',
@@ -61,6 +61,9 @@ export const scheduleWidgetPlugin: WidgetDetectorPlugin<'schedule', ScheduleWidg
           triggerAt: rem.triggerAt,
           dueDate: rem.triggerAt ? rem.triggerAt.slice(0, 10) : null,
           recurrence: rem.recurrence,
+          ...(rem.recurrenceAnchorDay !== undefined
+            ? { recurrenceAnchorDay: rem.recurrenceAnchorDay }
+            : {}),
           reminderId: rem.id,
           taskId: rem.taskId,
           status: rem.status === 'snoozed' ? 'snoozed' : rem.status === 'completed' ? 'completed' : 'active',
@@ -76,7 +79,11 @@ export const scheduleWidgetPlugin: WidgetDetectorPlugin<'schedule', ScheduleWidg
       if (coveredTaskIds.has(task.id)) continue;
       if (!task.recurrence || task.recurrence === 'none') continue;
 
-      const badge = formatRecurrenceBadge(task.recurrence, task.dueDate ? `${task.dueDate}T09:00:00` : null);
+      const badge = formatRecurrenceBadge(
+        task.recurrence,
+        task.dueDate ? `${task.dueDate}T09:00:00` : null,
+        task.recurrenceAnchorDay
+      );
       candidates.push({
         type: 'schedule',
         title: `Recurring Task · ${badge ?? 'Routine'}`,
@@ -88,6 +95,9 @@ export const scheduleWidgetPlugin: WidgetDetectorPlugin<'schedule', ScheduleWidg
           triggerAt: null,
           dueDate: task.dueDate,
           recurrence: task.recurrence,
+          ...(task.recurrenceAnchorDay !== undefined
+            ? { recurrenceAnchorDay: task.recurrenceAnchorDay }
+            : {}),
           reminderId: null,
           taskId: task.id,
           status: task.status === 'completed' ? 'completed' : 'active',

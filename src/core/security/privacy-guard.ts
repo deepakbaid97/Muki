@@ -54,6 +54,7 @@ const TaskDraftSchema = z.object({
   priority: z.enum(['low', 'medium', 'high', 'urgent']),
   dueDate: z.string().nullable(),
   recurrence: RecurrenceSchema.optional(),
+  recurrenceAnchorDay: z.number().int().min(1).max(31).optional(),
   estimatedMinutes: z.number().int().min(5).max(1440),
   personName: z.string().nullable(),
   projectName: z.string().nullable(),
@@ -64,11 +65,13 @@ const ReminderDraftSchema = z.object({
   triggerType: z.enum(['time', 'location']),
   triggerAt: z.string().nullable(),
   recurrence: RecurrenceSchema,
+  recurrenceAnchorDay: z.number().int().min(1).max(31).optional(),
   isRelativeTimer: z.boolean().optional(),
   locationEvent: z.enum(['arrive', 'leave']).nullable(),
   placeLabel: z.string().nullable(),
   needsClarification: z.boolean(),
   clarificationPrompt: z.string().nullable(),
+  linkedTaskIndex: z.number().int().min(0).optional(),
 });
 
 const CommitmentDraftSchema = z.object({

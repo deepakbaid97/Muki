@@ -93,6 +93,7 @@ interface ParsedTemporal {
   triggerAt: string | null; // YYYY-MM-DDTHH:MM:00 (local wall-clock time!)
   hasExplicitTime: boolean;
   recurrence: ReminderRecurrence;
+  recurrenceAnchorDay?: number;
   isRelativeTimer: boolean;
   isAmbiguous: boolean;
   rawPhrase: string | null;
@@ -190,13 +191,15 @@ function parseTemporal(text: string, now: Date): ParsedTemporal {
 
   let targetDate: Date | null = null;
   let rawPhrase: string | null = null;
+  let recurrenceAnchorDay: number | undefined;
 
-  // Monthly specific day ("on the 1st of every month", "every 15th of the month")
+  // Monthly specific day ("on the 1st of every month", "every 31st of the month")
   const monthlyDayMatch = lower.match(
     /\b(?:on\s+the\s+|every\s+)?(\d{1,2})(?:st|nd|rd|th)?\s+of\s+(?:every|each|the)\s+month\b/i
   );
   if (monthlyDayMatch) {
     const dayNum = Math.min(31, Math.max(1, Number(monthlyDayMatch[1])));
+    recurrenceAnchorDay = dayNum;
     const candidateThisMonth = new Date(
       now.getFullYear(),
       now.getMonth(),
@@ -323,11 +326,16 @@ function parseTemporal(text: string, now: Date): ParsedTemporal {
     triggerAt = `${dueDate}T${pad2(hour)}:${pad2(minute)}:00`;
   }
 
+  if (recurrence === 'monthly' && recurrenceAnchorDay === undefined && targetDate) {
+    recurrenceAnchorDay = targetDate.getDate();
+  }
+
   return {
     dueDate,
     triggerAt,
     hasExplicitTime: inferredTime !== null,
     recurrence,
+    ...(recurrenceAnchorDay !== undefined ? { recurrenceAnchorDay } : {}),
     isRelativeTimer: false,
     isAmbiguous: false,
     rawPhrase,
@@ -783,6 +791,7 @@ export class LocalNluExtractor implements ExtractionProvider {
           }
         }
 
+        const locLinkedTaskIndex = !cIsCommitment ? tasks.length : undefined;
         reminders.push({
           title: actionTitle,
           triggerType: 'location',
@@ -792,6 +801,7 @@ export class LocalNluExtractor implements ExtractionProvider {
           placeLabel: cLocation.placeLabel,
           needsClarification,
           clarificationPrompt,
+          ...(locLinkedTaskIndex !== undefined ? { linkedTaskIndex: locLinkedTaskIndex } : {}),
         });
 
         if (!cIsCommitment) {
@@ -824,16 +834,21 @@ export class LocalNluExtractor implements ExtractionProvider {
           });
         }
 
+        const timeLinkedTaskIndex = !cIsCommitment ? tasks.length : undefined;
         reminders.push({
           title: actionTitle,
           triggerType: 'time',
           triggerAt: needsClarification ? null : cTemporal.triggerAt,
           recurrence: cTemporal.recurrence,
+          ...(cTemporal.recurrenceAnchorDay !== undefined
+            ? { recurrenceAnchorDay: cTemporal.recurrenceAnchorDay }
+            : {}),
           isRelativeTimer: cTemporal.isRelativeTimer,
           locationEvent: null,
           placeLabel: null,
           needsClarification,
           clarificationPrompt,
+          ...(timeLinkedTaskIndex !== undefined ? { linkedTaskIndex: timeLinkedTaskIndex } : {}),
         });
 
         if (!cIsCommitment) {
@@ -843,6 +858,9 @@ export class LocalNluExtractor implements ExtractionProvider {
             priority: inferPriority(clause),
             dueDate: cTemporal.dueDate,
             recurrence: cTemporal.recurrence,
+            ...(cTemporal.recurrenceAnchorDay !== undefined
+              ? { recurrenceAnchorDay: cTemporal.recurrenceAnchorDay }
+              : {}),
             estimatedMinutes: estimateDurationMinutes(actionTitle),
             personName: cPerson,
             projectName: cProject,
@@ -870,6 +888,9 @@ export class LocalNluExtractor implements ExtractionProvider {
             priority: inferPriority(clause),
             dueDate: cDueDate,
             recurrence: cTemporal.recurrence,
+            ...(cTemporal.recurrenceAnchorDay !== undefined
+              ? { recurrenceAnchorDay: cTemporal.recurrenceAnchorDay }
+              : {}),
             estimatedMinutes: estimateDurationMinutes(actionTitle),
             personName: cPerson,
             projectName: cProject,

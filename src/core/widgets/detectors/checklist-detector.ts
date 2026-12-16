@@ -213,7 +213,7 @@ export const checklistWidgetPlugin: WidgetDetectorPlugin<'checklist', ChecklistW
       if (PAST_OR_CASUAL_RE.test(clause)) continue;
 
       const buyMatch = clause.match(
-        /^(?:please\s+|i\s+)?(?:need\s+to\s+|remember\s+to\s+|don't\s+forget\s+to\s+|gotta\s+|should\s+)?(?:buy|pick\s+up|grab|get\s+groceries\s*[:-]?|order)\s+([^.!?]{4,110})$/i
+        /^(?:please\s+|i\s+)?(?:need\s+to\s+|remember\s+to\s+|don't\s+forget\s+to\s+|gotta\s+|should\s+)?(?:buy|pick\s+up|grab|get\s+groceries\s*[:-]?|order)\s+([^.!?]{4,110})[.!?]*$/i
       );
       if (buyMatch) {
         const rawRest = buyMatch[1]!;
@@ -239,7 +239,7 @@ export const checklistWidgetPlugin: WidgetDetectorPlugin<'checklist', ChecklistW
       }
 
       const packMatch = clause.match(
-        /^(?:please\s+|i\s+)?(?:need\s+to\s+|remember\s+to\s+|don't\s+forget\s+to\s+)?(?:pack|bring)\s+([^.!?]{4,110})$/i
+        /^(?:please\s+|i\s+)?(?:need\s+to\s+|remember\s+to\s+|don't\s+forget\s+to\s+)?(?:pack|bring)\s+([^.!?]{4,110})[.!?]*$/i
       );
       if (packMatch && /,|\band\b|&/i.test(packMatch[1]!)) {
         const items = splitListItems(packMatch[1]!);

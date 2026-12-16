@@ -145,6 +145,7 @@ export interface TaskItem {
   readonly priority: TaskPriority;
   readonly dueDate: string | null; // ISO-8601 date or datetime
   readonly recurrence?: ReminderRecurrence;
+  readonly recurrenceAnchorDay?: number; // 1..31 preserved for monthly recurrence (e.g. Jan 31 -> Feb 28 -> Mar 31)
   readonly estimatedMinutes: number;
   readonly relatedProjectId: string | null;
   readonly relatedPersonId: string | null;
@@ -177,12 +178,17 @@ export interface ReminderItem {
   readonly triggerType: ReminderTriggerType;
   readonly triggerAt: string | null; // ISO-8601 for time reminders
   readonly recurrence: ReminderRecurrence;
+  readonly recurrenceAnchorDay?: number; // 1..31 preserved for monthly recurrence (e.g. Jan 31 -> Feb 28 -> Mar 31)
   readonly leadMinutes: number;
   readonly locationEvent: LocationEventType | null;
   readonly savedPlaceId: string | null;
   readonly placeLabel: string | null;
   readonly status: ReminderStatus;
   readonly snoozedUntil: string | null;
+  /** Original canonical recurring schedule timestamp preserved while snoozed so snoozing never drifts the routine */
+  readonly baseTriggerAt?: string | null;
+  /** Last explicit user completion timestamp, tracked strictly separately from missed/auto-rolled schedule advancement */
+  readonly lastCompletedAt?: string | null;
   readonly clarificationPrompt: string | null;
   readonly sourceMemoryId: string | null;
   readonly taskId: string | null;
@@ -290,6 +296,7 @@ export interface ExtractedTaskDraft {
   readonly priority: TaskPriority;
   readonly dueDate: string | null;
   readonly recurrence?: ReminderRecurrence;
+  readonly recurrenceAnchorDay?: number;
   readonly estimatedMinutes: number;
   readonly personName: string | null;
   readonly projectName: string | null;
@@ -300,11 +307,14 @@ export interface ExtractedReminderDraft {
   readonly triggerType: ReminderTriggerType;
   readonly triggerAt: string | null;
   readonly recurrence: ReminderRecurrence;
+  readonly recurrenceAnchorDay?: number;
   readonly isRelativeTimer?: boolean;
   readonly locationEvent: LocationEventType | null;
   readonly placeLabel: string | null;
   readonly needsClarification: boolean;
   readonly clarificationPrompt: string | null;
+  /** Explicit index into `ExtractionResult.tasks` when this reminder corresponds to a specific extracted task */
+  readonly linkedTaskIndex?: number;
 }
 
 export interface ExtractedCommitmentDraft {
