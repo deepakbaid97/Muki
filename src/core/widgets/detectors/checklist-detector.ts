@@ -144,6 +144,14 @@ const PAST_OR_CASUAL_RE =
 const META_OR_HYPOTHETICAL_RE =
   /\b(should\s+be\s+able\s+to|be\s+able\s+to|would\s+be\s+to|users?\s+(?:can|could|should)|people\s+(?:can|could|should)|idea\s+for\s+an?\s+app|features?\s+in\s+the\s+app(?:lication)?|different\s+shopping\s+lists?)\b/i;
 
+/**
+ * Negative guard against negated, already-completed, or undecided list remarks
+ * (e.g. "Don't add milk to my grocery list", "I already added eggs", "whether to add snacks").
+ * Note: "don't forget to add X" is NOT negated because "forget to" separates "don't" from "add".
+ */
+const NEGATED_OR_UNCERTAIN_LIST_RE =
+  /\b(?:(?:don't|do\s+not|never|didn't|did\s+not|won't|wouldn't|shouldn't|not\s+to)\s+(?:add|put)|already\s+(?:added|put)|whether\s+to\s+(?:add|put)|how\s+to\s+(?:add|put)|if\s+(?:i|we)\s+(?:add|put))\b/i;
+
 export const checklistWidgetPlugin: WidgetDetectorPlugin<'checklist', ChecklistWidgetData> = {
   type: 'checklist',
   displayName: 'Checklist',
@@ -174,20 +182,23 @@ export const checklistWidgetPlugin: WidgetDetectorPlugin<'checklist', ChecklistW
 
     // 2. Clause-level explicit list additions inside mixed notes:
     //    e.g. "Dr. Mehta said vitamin D is low. Also add Vitamin D3 drops and oats to my shopping list."
-    //    Strictly anchored to the start of a command clause and bounded to a concise 1-2 word list name.
+    //    or "...and also can you please add apple and milk to my grocery list so I can buy it."
+    //    Matches the command span inside a clause (resilient to natural spoken fillers before "add"
+    //    and trailing reasons after "list") while strictly validating list name, items, and negative guards.
     for (const clause of ctx.clauses) {
       if (META_OR_HYPOTHETICAL_RE.test(clause)) continue;
+      if (NEGATED_OR_UNCERTAIN_LIST_RE.test(clause)) continue;
 
       const clauseListMatch = clause.match(
-        /^(?:please\s+|remember\s+to\s+|don't\s+forget\s+to\s+|need\s+to\s+|i\s+need\s+to\s+)?(?:add|put)\s+([^.!?]{2,110}?)\s+(?:to|on|onto|in|into)\s+(?:my|the|our)\s+([a-z0-9]+(?:\s+[a-z0-9-]+)?)\s+list(?:[.!?]|$)/i
+        /\b(?:add|put)\s+([^.!?;]{2,110}?)\s+(?:to|on|onto|in|into)\s+(?:my|the|our)\s+([a-z0-9]+(?:\s+[a-z0-9-]+)?)\s+list\b/i
       );
       if (clauseListMatch) {
         const rawItemsStr = clauseListMatch[1]!.trim();
         const rawListName = clauseListMatch[2]!.trim();
-        // Reject if rawItems itself contains another "add"/"put" verb or nested clause
+        // Reject if rawItems itself contains another command/modal verb or nested clause
         if (
           isValidListName(rawListName) &&
-          !/\b(add|put|should|would|could|able\s+to)\b/i.test(rawItemsStr)
+          !/\b(add|put|should|would|could|able\s+to|remind|reminder)\b/i.test(rawItemsStr)
         ) {
           const items = splitListItems(rawItemsStr);
           if (items.length > 0) {

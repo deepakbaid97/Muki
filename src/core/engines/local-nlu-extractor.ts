@@ -445,8 +445,9 @@ function toTitleCase(input: string): string {
 }
 
 function parseListAddition(text: string): ExtractedListAdditionDraft | null {
+  if (/\b(?:remind\s+me|set\s+a\s+reminder)\b/i.test(text)) return null;
   const match = text.match(
-    /^(?:please\s+)?(?:add|put)\s+(.+?)\s+(?:to|on|onto|in|into)\s+(?:my|the|our)?\s*([a-z0-9][a-z0-9\s-]{1,36}?)\s+list(?:[.!?]|$)/i
+    /^(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:add|put)\s+(.+?)\s+(?:to|on|onto|in|into)\s+(?:my|the|our)?\s*([a-z0-9][a-z0-9\s-]{1,36}?)\s+list(?:\s+(?:please|thanks|thank\s+you|too|as\s+well|so\s+i\s+can\b[^.!?]*|before\b[^.!?]*|for\b[^.!?]*|when\b[^.!?]*|later|today|tonight|now))?(?:[.!?]|$)/i
   );
   if (!match) return null;
   const rawItems = match[1]!.trim();
@@ -463,9 +464,9 @@ function parseListAddition(text: string): ExtractedListAdditionDraft | null {
 }
 
 function parseListMutation(text: string): ExtractedListMutationDraft | null {
-  // Explicit remove: "Remove eggs from my grocery list", "Take milk off my shopping list"
+  // Explicit remove: "Remove eggs from my grocery list", "Can you take milk off my shopping list?"
   const removeMatch = text.match(
-    /^(?:please\s+)?(?:remove|delete|take\s+off|clear)\s+(.+?)\s+(?:from|off(?:\s+of)?)\s+(?:my|the|our)?\s*([a-z0-9][a-z0-9\s-]{1,36}?)\s+list(?:[.!?]|$)/i
+    /^(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:remove|delete|take\s+off|clear)\s+(.+?)\s+(?:from|off(?:\s+of)?)\s+(?:my|the|our)?\s*([a-z0-9][a-z0-9\s-]{1,36}?)\s+list(?:[.!?]|$)/i
   );
   if (removeMatch) {
     const items = removeMatch[1]!
@@ -481,9 +482,9 @@ function parseListMutation(text: string): ExtractedListMutationDraft | null {
     }
   }
 
-  // Explicit check-off: "Check off milk and eggs on my grocery list", "Bought milk and eggs"
+  // Explicit check-off: "Check off milk and eggs on my grocery list", "Can you check off milk?"
   const explicitCheck = text.match(
-    /^(?:please\s+)?(?:check\s+off|cross\s+off|mark\s+off|done\s+with)\s+(.+?)(?:\s+(?:from|on|in)\s+(?:my|the|our)?\s*([a-z0-9][a-z0-9\s-]{1,36}?)\s+list)?(?:[.!?]|$)/i
+    /^(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:check\s+off|cross\s+off|mark\s+off|done\s+with)\s+(.+?)(?:\s+(?:from|on|in)\s+(?:my|the|our)?\s*([a-z0-9][a-z0-9\s-]{1,36}?)\s+list)?(?:[.!?]|$)/i
   );
   if (explicitCheck) {
     const items = explicitCheck[1]!
@@ -529,7 +530,7 @@ export function splitIntoClauses(text: string): string[] {
   const clauses: string[] = [];
   for (const sentence of sentences) {
     const parts = sentence.split(
-      /(?:,\s*|\s+)(?=(?:also\s+(?:remind\s+me|add\s+|put\s+)|and\s+also\s+|oh\s+and\s+|and\s+remind\s+me\b|and\s+(?:add|put)\s+.+?\s+(?:to|on|in)\s+(?:my|the|our)?\s*[a-z0-9\s-]+\s+list\b|plus\s+remind\s+me\b))/i
+      /(?:,\s*|\s+)(?=(?:also\s+(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:remind\s+me|set\s+a\s+reminder|add\s+|put\s+)|and\s+also\s+|oh\s+and\s+|and\s+(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?remind\s+me\b|and\s+(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:add|put)\s+.+?\s+(?:to|on|onto|in|into)\s+(?:my|the|our)?\s*[a-z0-9\s-]+\s+list\b|plus\s+remind\s+me\b))/i
     );
     for (const part of parts) {
       const cleaned = part
