@@ -2,6 +2,7 @@ import React from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import { formatRecurrenceBadge } from '../../core/engines/recurrence-engine';
 import { useMuki } from '../context/MukiContext';
 import { CARD_SHADOW } from '../theme/tokens';
 
@@ -67,9 +68,11 @@ export function NowScreen() {
   const heroEyebrow = heroTask
     ? isHeroOverdue
       ? 'OVERDUE'
-      : heroTask.dueDate
-        ? `TOP PRIORITY · DUE ${formatShortDue(heroTask.dueDate)?.toUpperCase() ?? ''}`
-        : 'TOP PRIORITY'
+      : heroTask.recurrence && heroTask.recurrence !== 'none'
+        ? `ROUTINE · ↻ ${(formatRecurrenceBadge(heroTask.recurrence) ?? 'REPEAT').toUpperCase()}`
+        : heroTask.dueDate
+          ? `TOP PRIORITY · DUE ${formatShortDue(heroTask.dueDate)?.toUpperCase() ?? ''}`
+          : 'TOP PRIORITY'
     : null;
 
   // 2. Up Next: max 3 scannable items (remaining planned tasks + active reminders not duplicating hero)
@@ -101,10 +104,15 @@ export function NowScreen() {
           minute: '2-digit',
         })
       : 'Soon';
+    const repeatTag = formatRecurrenceBadge(rem.recurrence, rem.triggerAt);
     upNextRows.push({
       id: `rem_${rem.id}`,
       title: rem.title,
-      tag: isLoc ? `At ${rem.placeLabel ?? 'Home'}` : timeTag,
+      tag: isLoc
+        ? `At ${rem.placeLabel ?? 'Home'}`
+        : repeatTag
+          ? `↻ ${repeatTag} · ${timeTag}`
+          : timeTag,
       isLocation: isLoc,
       needsAction: rem.status === 'needs_clarification',
       onPress: () =>
@@ -115,11 +123,16 @@ export function NowScreen() {
   for (const t of remainingTasks) {
     if (upNextRows.length >= 3) break;
     const dayTag = formatShortDue(t.dueDate);
+    const repeatTag = formatRecurrenceBadge(t.recurrence);
     const durTag = formatDurationBadge(t.estimatedMinutes);
     upNextRows.push({
       id: `tsk_${t.id}`,
       title: t.title,
-      tag: dayTag ? `${dayTag} · ${durTag}` : durTag,
+      tag: repeatTag
+        ? `↻ ${repeatTag}`
+        : dayTag
+          ? `${dayTag} · ${durTag}`
+          : durTag,
       onPress: () =>
         t.sourceMemoryId ? openMemoryDetail(t.sourceMemoryId) : setActiveTab('week'),
     });
@@ -152,9 +165,10 @@ export function NowScreen() {
     if (Platform.OS !== 'web') {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     }
+    const wasRecurring = Boolean(heroTask.recurrence && heroTask.recurrence !== 'none');
     await service.updateTaskStatus(heroTask.id, 'completed');
     await refreshAll();
-    showToast('Done');
+    showToast(wasRecurring ? 'Done · scheduled next occurrence' : 'Done');
   };
 
   const handleLoadSamples = async () => {

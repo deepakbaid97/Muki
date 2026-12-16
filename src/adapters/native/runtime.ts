@@ -23,9 +23,21 @@ import {
   SystemClock,
 } from './test-adapters';
 
-import { REMINDER_CHANNEL_ID, reminderNotificationId } from './notification-helpers';
+import {
+  REMINDER_CHANNEL_ID,
+  buildNotificationSchedulePlan,
+  buildNotificationTriggerInput,
+  getAllReminderNotificationIds,
+  reminderNotificationId,
+} from './notification-helpers';
 
-export { REMINDER_CHANNEL_ID, reminderNotificationId } from './notification-helpers';
+export {
+  REMINDER_CHANNEL_ID,
+  buildNotificationSchedulePlan,
+  buildNotificationTriggerInput,
+  getAllReminderNotificationIds,
+  reminderNotificationId,
+} from './notification-helpers';
 
 let notificationHandlerConfigured = false;
 
@@ -78,10 +90,11 @@ class ExpoNotificationAdapter implements NotificationPort {
   }
 
   async scheduleReminder(reminder: ReminderItem): Promise<string | null> {
-    if (Platform.OS === 'web' || !reminder.triggerAt) return null;
+    if (Platform.OS === 'web') return null;
     try {
-      const targetDate = new Date(reminder.triggerAt);
-      if (Number.isNaN(targetDate.getTime()) || targetDate.getTime() <= Date.now()) {
+      const platform = Platform.OS === 'ios' ? 'ios' : 'android';
+      const plan = buildNotificationSchedulePlan(reminder, platform);
+      if (plan.length === 0) {
         return null;
       }
       ensureNotificationHandlerConfigured();
@@ -89,24 +102,58 @@ class ExpoNotificationAdapter implements NotificationPort {
       if (!granted) return null;
       await this.ensureAndroidChannel();
 
-      const identifier = reminderNotificationId(reminder.id);
-      // Cancel any prior schedule for this reminder ID before re-scheduling
-      await Notifications.cancelScheduledNotificationAsync(identifier).catch(() => {});
+      // Cancel any stale notification slots for this reminder ID before re-scheduling
+      await this.cancelReminder(reminder.id);
 
-      const notifId = await Notifications.scheduleNotificationAsync({
-        identifier,
-        content: {
-          title: 'Muki Reminder',
-          body: reminder.title,
-          sound: 'default',
-        },
-        trigger: {
-          type: Notifications.SchedulableTriggerInputTypes.DATE,
-          date: targetDate,
-          channelId: Platform.OS === 'android' ? REMINDER_CHANNEL_ID : undefined,
-        },
-      });
-      return notifId;
+      let firstNotifId: string | null = null;
+      for (const spec of plan) {
+        const triggerSpec = spec.trigger;
+        const trigger: Notifications.SchedulableNotificationTriggerInput =
+          triggerSpec.type === 'daily'
+            ? {
+                type: Notifications.SchedulableTriggerInputTypes.DAILY,
+                hour: triggerSpec.hour,
+                minute: triggerSpec.minute,
+                channelId: triggerSpec.channelId,
+              }
+            : triggerSpec.type === 'weekly'
+              ? {
+                  type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
+                  weekday: triggerSpec.weekday,
+                  hour: triggerSpec.hour,
+                  minute: triggerSpec.minute,
+                  channelId: triggerSpec.channelId,
+                }
+              : triggerSpec.type === 'monthly'
+                ? {
+                    type: Notifications.SchedulableTriggerInputTypes.MONTHLY,
+                    day: triggerSpec.day,
+                    hour: triggerSpec.hour,
+                    minute: triggerSpec.minute,
+                    channelId: triggerSpec.channelId,
+                  }
+                : {
+                    type: Notifications.SchedulableTriggerInputTypes.DATE,
+                    date: triggerSpec.date,
+                    channelId: triggerSpec.channelId,
+                  };
+
+        const notifId = await Notifications.scheduleNotificationAsync({
+          identifier: spec.identifier,
+          content: {
+            title: spec.isSnooze
+              ? 'Muki Reminder (Snoozed)'
+              : reminder.recurrence !== 'none'
+                ? 'Muki Routine'
+                : 'Muki Reminder',
+            body: reminder.title,
+            sound: 'default',
+          },
+          trigger,
+        });
+        if (!firstNotifId) firstNotifId = notifId;
+      }
+      return firstNotifId;
     } catch {
       return null;
     }
@@ -115,8 +162,9 @@ class ExpoNotificationAdapter implements NotificationPort {
   async cancelReminder(reminderId: string): Promise<void> {
     if (Platform.OS === 'web') return;
     try {
-      await Notifications.cancelScheduledNotificationAsync(
-        reminderNotificationId(reminderId)
+      const ids = getAllReminderNotificationIds(reminderId);
+      await Promise.all(
+        ids.map((id) => Notifications.cancelScheduledNotificationAsync(id).catch(() => {}))
       );
     } catch {
       // Ignore cancellation errors gracefully

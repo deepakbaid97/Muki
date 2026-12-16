@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import { formatRecurrenceBadge } from '../../core/engines/recurrence-engine';
 import { useMuki } from '../context/MukiContext';
 import { CARD_SHADOW } from '../theme/tokens';
 
@@ -53,9 +54,20 @@ export function WeekScreen() {
   };
 
   const handleCompleteReminder = async (id: string) => {
+    const target = reminders.find((r) => r.id === id);
+    const wasRecurring = Boolean(target && target.recurrence !== 'none');
     await service.completeReminder(id);
     await refreshAll();
-    showToast('Reminder completed');
+    showToast(wasRecurring ? 'Done · scheduled next occurrence' : 'Reminder completed');
+  };
+
+  const handleSnoozeReminder = async (id: string) => {
+    if (Platform.OS !== 'web') {
+      Haptics.selectionAsync().catch(() => {});
+    }
+    await service.snoozeReminder(id, 60);
+    await refreshAll();
+    showToast('Snoozed +1h');
   };
 
   const planTasks = isTodaySelected
@@ -243,7 +255,9 @@ export function WeekScreen() {
               </Pressable>
               <View style={[styles.durPill, { backgroundColor: c.surfaceElevated }]}>
                 <Text style={[styles.durText, { color: c.textSecondary, fontFamily: f.sansMedium }]}>
-                  {formatMinutes(task.estimatedMinutes)}
+                  {task.recurrence && task.recurrence !== 'none'
+                    ? `↻ ${formatRecurrenceBadge(task.recurrence)}`
+                    : formatMinutes(task.estimatedMinutes)}
                 </Text>
               </View>
             </View>
@@ -314,7 +328,24 @@ export function WeekScreen() {
                   </Pressable>
                 ) : (
                   <View style={styles.timeMetaRow}>
-                    {!isLoc && <Ionicons name="time-outline" size={13} color={c.textMuted} />}
+                    {!isLoc && (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`Snooze ${rem.title} by 1 hour`}
+                        onPress={() => handleSnoozeReminder(rem.id)}
+                        hitSlop={6}
+                        style={[styles.actionPill, { backgroundColor: c.surfaceElevated }]}
+                      >
+                        <Text
+                          style={[
+                            styles.actionPillText,
+                            { color: c.textSecondary, fontFamily: f.sansMedium },
+                          ]}
+                        >
+                          +1h
+                        </Text>
+                      </Pressable>
+                    )}
                     <Text
                       style={[
                         styles.timeMetaText,
@@ -323,13 +354,17 @@ export function WeekScreen() {
                     >
                       {isLoc
                         ? `At ${rem.placeLabel ?? 'Home'}`
-                        : rem.triggerAt
-                          ? new Date(rem.triggerAt).toLocaleDateString('en-US', {
-                              weekday: 'short',
-                              hour: 'numeric',
-                              minute: '2-digit',
-                            })
-                          : 'Unscheduled'}
+                        : (() => {
+                            const rb = formatRecurrenceBadge(rem.recurrence, rem.triggerAt);
+                            const when = rem.triggerAt
+                              ? new Date(rem.triggerAt).toLocaleDateString('en-US', {
+                                  weekday: 'short',
+                                  hour: 'numeric',
+                                  minute: '2-digit',
+                                })
+                              : 'Unscheduled';
+                            return rb ? `↻ ${rb} · ${when}` : when;
+                          })()}
                     </Text>
                   </View>
                 )}

@@ -451,6 +451,15 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
 
     const appStateSub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
+        service
+          .reconcileRecurringReminders()
+          .then((changed) => {
+            if (changed > 0) {
+              return refreshAll();
+            }
+            return undefined;
+          })
+          .catch(() => {});
         refreshOverlayState().catch(() => {});
         drainOverlayQueue().catch(() => {});
       }
