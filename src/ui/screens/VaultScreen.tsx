@@ -4,12 +4,17 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { startLiveOnDeviceSpeech } from '../../adapters/native/on-device-speech';
 import { AssistantMessage, MemoryCategory, SearchHit } from '../../core/domain/types';
+import { formatRecurrenceBadge } from '../../core/engines/recurrence-engine';
 import { VoiceSearchController, VoiceSearchState } from '../../core/usecases/voice-search-controller';
+import { getActiveWidgets } from '../../core/widgets';
 import { useMuki } from '../context/MukiContext';
 import { CARD_SHADOW } from '../theme/tokens';
 
-const QUICK_FILTERS: { id: 'all' | MemoryCategory; label: string }[] = [
+type VaultFilterId = 'all' | 'lists' | MemoryCategory;
+
+const QUICK_FILTERS: { id: VaultFilterId; label: string }[] = [
   { id: 'all', label: 'All' },
+  { id: 'lists', label: 'Lists' },
   { id: 'idea', label: 'Ideas' },
   { id: 'commitment', label: 'Promises' },
   { id: 'fact', label: 'Facts' },
@@ -52,7 +57,7 @@ export function VaultScreen() {
   } = useMuki();
 
   const [query, setQuery] = useState('');
-  const [selectedFilter, setSelectedFilter] = useState<'all' | MemoryCategory>('all');
+  const [selectedFilter, setSelectedFilter] = useState<VaultFilterId>('all');
   const [searchHits, setSearchHits] = useState<SearchHit[] | null>(null);
   const [activeAnswer, setActiveAnswer] = useState<AssistantMessage | null>(null);
   const [asking, setAsking] = useState(false);
@@ -161,9 +166,13 @@ export function VaultScreen() {
   }, [query, service]);
 
   const counts = useMemo(() => {
-    const map: Record<string, number> = { all: memories.length };
+    const map: Record<string, number> = { all: memories.length, lists: 0 };
     for (const m of memories) {
       map[m.category] = (map[m.category] ?? 0) + 1;
+      const hasChecklist = getActiveWidgets(m.widgets).some((w) => w.type === 'checklist');
+      if (hasChecklist) {
+        map.lists = (map.lists ?? 0) + 1;
+      }
     }
     return map;
   }, [memories]);
@@ -183,6 +192,11 @@ export function VaultScreen() {
       return searchHits.map((h) => h.memory);
     }
     if (selectedFilter === 'all') return memories;
+    if (selectedFilter === 'lists') {
+      return memories.filter((m) =>
+        getActiveWidgets(m.widgets).some((w) => w.type === 'checklist')
+      );
+    }
     return memories.filter((m) => m.category === selectedFilter);
   }, [searchHits, selectedFilter, memories]);
 
@@ -576,6 +590,21 @@ export function VaultScreen() {
                     {m.modality === 'voice' ? ' · Voice' : ''}
                     {m.processingStatus === 'failed' ? ' · Pending' : ''}
                     {m.isDemoData ? ' · Sample' : ''}
+                    {(() => {
+                      const activeW = getActiveWidgets(m.widgets);
+                      const cl = activeW.find((w) => w.type === 'checklist');
+                      const sch = activeW.find((w) => w.type === 'schedule');
+                      const badges: string[] = [];
+                      if (cl && cl.type === 'checklist') {
+                        const done = cl.data.items.filter((it) => it.checked).length;
+                        badges.push(`☐ ${done}/${cl.data.items.length}`);
+                      }
+                      if (sch && sch.type === 'schedule') {
+                        const rb = formatRecurrenceBadge(sch.data.recurrence, sch.data.triggerAt);
+                        if (rb) badges.push(`↻ ${rb}`);
+                      }
+                      return badges.length > 0 ? ` · ${badges.join(' · ')}` : '';
+                    })()}
                   </Text>
                 </View>
               </Pressable>

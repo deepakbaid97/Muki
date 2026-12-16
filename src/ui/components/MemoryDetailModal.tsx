@@ -26,6 +26,7 @@ import {
 import type { LearnedNounUpdate } from '../../core/usecases/muki-service';
 import { useMuki } from '../context/MukiContext';
 import { CARD_SHADOW } from '../theme/tokens';
+import { NoteWidgetsSection } from '../widgets/NoteWidgetsSection';
 
 function formatSecs(ms: number): string {
   const s = Math.max(1, Math.round(ms / 1000));
@@ -743,6 +744,18 @@ export function MemoryDetailModal() {
               </Pressable>
             </View>
           )}
+
+          {/* Adaptive Companion Micro-Widgets (Checklists, Recurring Schedules, Timers) */}
+          <NoteWidgetsSection
+            memory={memory}
+            theme={theme}
+            service={service}
+            onMutated={async (msg) => {
+              await refreshAll();
+              await load(memory.id);
+              if (msg) showToast(msg);
+            }}
+          />
 
           {/* Spacious Editable Transcript Prose */}
           <TextInput

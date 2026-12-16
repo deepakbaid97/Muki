@@ -20,6 +20,7 @@ import {
   RelationStatus,
   RelationType,
   ReminderItem,
+  ReminderRecurrence,
   SavedPlace,
   SavedPlaceKind,
   SearchHit,
@@ -41,8 +42,36 @@ import {
   replaceTermCaseInsensitive,
 } from '../engines/lexicon-engine';
 import { PlanningEngine } from '../engines/planning-engine';
+import { splitIntoClauses } from '../engines/local-nlu-extractor';
+import {
+  computeNextDueDateYmd,
+  computeNextOccurrence,
+  computeSnoozedTriggerIso,
+  computeTomorrowMorningIso,
+} from '../engines/recurrence-engine';
 import { RelationSuggester } from '../engines/relation-suggester';
 import { contentTokens } from '../engines/text-utils';
+import {
+  ChecklistNoteWidget,
+  DEFAULT_WIDGET_PLUGINS,
+  NoteWidget,
+  NoteWidgetType,
+  ScheduleNoteWidget,
+  addChecklistItem,
+  applyVoiceListUpdate,
+  clearCheckedChecklistItems,
+  completeScheduleWidget as completeScheduleWidgetPure,
+  dismissNoteWidget,
+  formatChecklistToBulletContent,
+  mergeChecklistItems,
+  removeChecklistItem,
+  replaceNoteWidget,
+  resolveWidgetsForNote,
+  snoozeScheduleWidget as snoozeScheduleWidgetPure,
+  summarizeMemoryWidgets,
+  toggleChecklistItem,
+  updateScheduleRecurrence as updateScheduleRecurrencePure,
+} from '../widgets';
 import { ThreeLeggedRetriever } from '../engines/three-legged-retriever';
 import {
   AudioVaultPort,
@@ -481,7 +510,7 @@ export class MukiService {
         );
       }
 
-      // Living Lists: merge "Add X to my grocery list" into ONE living list memory
+      // Living Lists: merge "Add X to my grocery list" into ONE living list memory with interactive checklist widget
       if (extracted.listAddition) {
         const { listName, items } = extracted.listAddition;
         const existingMemories = await this.deps.repo.listMemories({
@@ -490,21 +519,50 @@ export class MukiService {
         const existingList = existingMemories.find(
           (m) =>
             m.id !== workingMemory.id &&
-            m.title.toLowerCase() === listName.toLowerCase()
+            (m.title.toLowerCase() === listName.toLowerCase() ||
+              (m.widgets ?? []).some(
+                (w) =>
+                  !w.dismissed &&
+                  w.type === 'checklist' &&
+                  w.data.isLivingList &&
+                  w.data.listName.toLowerCase() === listName.toLowerCase()
+              ))
         );
 
         if (existingList) {
-          const existingLines = existingList.content
-            .split('\n')
-            .map((l) => l.trim())
-            .filter(Boolean);
-          const existingLower = new Set(
-            existingLines.map((l) => l.replace(/^[•\-*\u2022]\s*/, '').toLowerCase())
+          const existingChecklist = (existingList.widgets ?? []).find(
+            (w): w is ChecklistNoteWidget => !w.dismissed && w.type === 'checklist'
           );
-          const newLines = items
-            .filter((it) => !existingLower.has(it.toLowerCase()))
-            .map((it) => `• ${it}`);
-          const mergedContent = [...existingLines, ...newLines].join('\n');
+
+          // Migrate legacy plain-bullet living list into a first-class ChecklistNoteWidget if needed
+          const baseChecklist: ChecklistNoteWidget = existingChecklist ?? {
+            id: this.deps.ids.nextId('wdg'),
+            type: 'checklist',
+            version: 1,
+            origin: 'auto',
+            confidence: 0.95,
+            title: listName,
+            data: {
+              listName,
+              isLivingList: true,
+              items: existingList.content
+                .split('\n')
+                .map((l) => l.trim())
+                .filter(Boolean)
+                .map((l) => ({
+                  id: this.deps.ids.nextId('chk'),
+                  text: l.replace(/^[•\-*\u2022✓]\s*/, '').trim(),
+                  checked: l.startsWith('✓'),
+                  checkedAt: l.startsWith('✓') ? existingList.updatedAt : null,
+                }))
+                .filter((it) => it.text.length > 0),
+            },
+            createdAt: existingList.createdAt,
+            updatedAt: nowIso,
+          };
+
+          const mergedWidget = mergeChecklistItems(baseChecklist, items, this.deps.ids, nowIso);
+          const mergedContent = formatChecklistToBulletContent(mergedWidget);
           const mergedKeywords = Array.from(
             new Set([...existingList.aiKeywords, ...extracted.keywords])
           ).slice(0, 30);
@@ -512,7 +570,8 @@ export class MukiService {
           const updatedList: Memory = {
             ...existingList,
             content: mergedContent,
-            aiSummary: `Living list: ${listName} (${existingLines.length + newLines.length} items).`,
+            widgets: replaceNoteWidget(existingList.widgets, mergedWidget),
+            aiSummary: `Living list: ${listName} (${mergedWidget.data.items.length} items).`,
             aiKeywords: mergedKeywords,
             processingStatus: 'processed',
             processingError: null,
@@ -551,13 +610,34 @@ export class MukiService {
           };
         }
 
-        // First creation of this living list
-        const formattedListContent = items.map((it) => `• ${it}`).join('\n');
+        // First creation of this living list with its interactive checklist widget
+        const createdChecklist: ChecklistNoteWidget = {
+          id: this.deps.ids.nextId('wdg'),
+          type: 'checklist',
+          version: 1,
+          origin: 'auto',
+          confidence: 0.95,
+          title: listName,
+          data: {
+            listName,
+            isLivingList: true,
+            items: items.map((it) => ({
+              id: this.deps.ids.nextId('chk'),
+              text: it,
+              checked: false,
+              checkedAt: null,
+            })),
+          },
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        const formattedListContent = formatChecklistToBulletContent(createdChecklist);
         const createdList: Memory = {
           ...workingMemory,
           title: listName,
           content: formattedListContent,
           category: 'note',
+          widgets: [createdChecklist],
           aiSummary: `Living list: ${listName} (${items.length} item${items.length === 1 ? '' : 's'}).`,
           aiKeywords: extracted.keywords,
           processingStatus: 'processed',
@@ -568,6 +648,7 @@ export class MukiService {
           updatedAt: nowIso,
         };
         await this.deps.repo.saveMemory(createdList);
+        this.indexCoordinator?.enqueueIndexMemory(createdList).catch(() => {});
         return {
           memory: createdList,
           audioAsset,
@@ -576,6 +657,71 @@ export class MukiService {
           commitments: [],
           suggestedRelations: [],
         };
+      }
+
+      // Voice check-off / removal on an existing Living List (e.g., "Bought milk and eggs", "Remove eggs from grocery list")
+      if (extracted.listMutation) {
+        const { listName, items, action } = extracted.listMutation;
+        const existingMemories = await this.deps.repo.listMemories({
+          includeDemo: workingMemory.isDemoData,
+        });
+        const candidateLists = existingMemories.filter((m) => {
+          if (m.id === workingMemory.id) return false;
+          const cl = (m.widgets ?? []).find(
+            (w): w is ChecklistNoteWidget => !w.dismissed && w.type === 'checklist'
+          );
+          if (!cl) return false;
+          if (listName) {
+            return (
+              cl.data.listName.toLowerCase() === listName.toLowerCase() ||
+              m.title.toLowerCase() === listName.toLowerCase()
+            );
+          }
+          return cl.data.isLivingList;
+        });
+
+        for (const targetMem of candidateLists) {
+          const cl = (targetMem.widgets ?? []).find(
+            (w): w is ChecklistNoteWidget => !w.dismissed && w.type === 'checklist'
+          );
+          if (!cl) continue;
+          const applied = applyVoiceListUpdate(cl, items, action, nowIso);
+          if (applied.matchedCount > 0) {
+            const updatedMem: Memory = {
+              ...targetMem,
+              content: formatChecklistToBulletContent(applied.widget),
+              widgets: replaceNoteWidget(targetMem.widgets, applied.widget),
+              updatedAt: nowIso,
+            };
+            await this.deps.repo.saveMemory(updatedMem);
+            this.indexCoordinator?.enqueueIndexMemory(updatedMem).catch(() => {});
+
+            if (!workingMemory.audioAssetId) {
+              await this.deps.repo.deleteMemory(workingMemory.id);
+              await this.indexCoordinator?.removeMemory(workingMemory.id);
+            } else {
+              await this.deps.repo.saveMemory({
+                ...workingMemory,
+                title: `${cl.data.listName} (Voice update)`,
+                category: 'note',
+                aiSummary: `${action === 'remove' ? 'Removed from' : 'Checked off on'} ${cl.data.listName}: ${items.join(', ')}.`,
+                processingStatus: 'processed',
+                processingError: null,
+                needsReview: false,
+                updatedAt: nowIso,
+              });
+            }
+
+            return {
+              memory: updatedMem,
+              audioAsset,
+              tasks: [],
+              reminders: [],
+              commitments: [],
+              suggestedRelations: [],
+            };
+          }
+        }
       }
 
       // Upsert People
@@ -654,6 +800,7 @@ export class MukiService {
           status: 'todo',
           priority: td.priority,
           dueDate: td.dueDate,
+          ...(td.recurrence && td.recurrence !== 'none' ? { recurrence: td.recurrence } : {}),
           estimatedMinutes: td.estimatedMinutes,
           relatedProjectId: td.projectName
             ? (projectIdByName.get(td.projectName.toLowerCase()) ?? null)
@@ -733,6 +880,29 @@ export class MukiService {
         createdCommitments.push(commitment);
       }
 
+      // Resolve adaptive companion micro-widgets (checklists, recurring schedules, timers)
+      const widgetResolution = resolveWidgetsForNote(
+        {
+          text: workingMemory.content,
+          clauses: splitIntoClauses(workingMemory.content),
+          now: this.deps.clock.now(),
+          nowIso,
+          extracted,
+          createdTasks,
+          createdReminders,
+          ids: this.deps.ids,
+        },
+        DEFAULT_WIDGET_PLUGINS
+      );
+      const preservedUserWidgets = (workingMemory.widgets ?? []).filter(
+        (w) => w.origin === 'user' && !w.dismissed
+      );
+      const finalWidgets = [...widgetResolution.widgets, ...preservedUserWidgets];
+      const widgetSummaryText = summarizeMemoryWidgets(finalWidgets, DEFAULT_WIDGET_PLUGINS);
+      const enrichedKeywords = Array.from(
+        new Set([...extracted.keywords, ...contentTokens(widgetSummaryText)])
+      ).slice(0, 24);
+
       // Finalize Memory
       const finalMemory: Memory = {
         ...workingMemory,
@@ -742,7 +912,7 @@ export class MukiService {
             ? workingMemory.category
             : extracted.primaryCategory,
         aiSummary: extracted.summary,
-        aiKeywords: extracted.keywords,
+        aiKeywords: enrichedKeywords,
         processingStatus: 'processed',
         processingError: null,
         processingOrigin: extracted.origin,
@@ -754,6 +924,10 @@ export class MukiService {
         clarifications: extracted.clarifications,
         ...(activeNounCorrections && activeNounCorrections.length > 0
           ? { nounCorrections: activeNounCorrections }
+          : {}),
+        ...(finalWidgets.length > 0 ? { widgets: finalWidgets } : {}),
+        ...(widgetResolution.suggestions.length > 0
+          ? { widgetSuggestions: widgetResolution.suggestions }
           : {}),
         updatedAt: nowIso,
       };
@@ -1425,7 +1599,30 @@ export class MukiService {
   }
 
   async updateTaskStatus(taskId: string, status: TaskStatus): Promise<TaskItem> {
-    return this.updateTask(taskId, { status });
+    const existing = await this.deps.repo.getTask(taskId);
+    if (!existing) throw new NotFoundError('Task', taskId);
+
+    // Completing a recurring task advances its dueDate to the next occurrence instead of closing it permanently
+    if (status === 'completed' && existing.recurrence && existing.recurrence !== 'none') {
+      const nextDueDate = computeNextDueDateYmd(
+        existing.dueDate,
+        existing.recurrence,
+        this.deps.clock.now()
+      );
+      const advanced: TaskItem = {
+        ...existing,
+        status: 'todo',
+        dueDate: nextDueDate,
+        updatedAt: this.deps.clock.nowIso(),
+      };
+      await this.deps.repo.saveTask(advanced);
+      await this.syncScheduleWidgetsForTask(advanced);
+      return advanced;
+    }
+
+    const updated = await this.updateTask(taskId, { status });
+    await this.syncScheduleWidgetsForTask(updated);
+    return updated;
   }
 
   async deleteTask(taskId: string): Promise<void> {
@@ -1517,36 +1714,595 @@ export class MukiService {
     return updated;
   }
 
-  async snoozeReminder(reminderId: string, minutes: number): Promise<ReminderItem> {
+  async snoozeReminder(
+    reminderId: string,
+    preset: number | 'tomorrow'
+  ): Promise<ReminderItem> {
     const reminder = await this.deps.repo.getReminder(reminderId);
     if (!reminder) throw new NotFoundError('Reminder', reminderId);
-    const snoozedUntil = new Date(this.deps.clock.now().getTime() + minutes * 60_000).toISOString();
+    const now = this.deps.clock.now();
+    const nowIso = this.deps.clock.nowIso();
+    const nextTrigger =
+      preset === 'tomorrow'
+        ? computeTomorrowMorningIso(now, 9)
+        : computeSnoozedTriggerIso(preset, now);
+
     const updated: ReminderItem = {
       ...reminder,
       status: 'snoozed',
-      snoozedUntil,
-      triggerAt: reminder.triggerType === 'time' ? snoozedUntil : reminder.triggerAt,
-      updatedAt: this.deps.clock.nowIso(),
+      snoozedUntil: nextTrigger,
+      triggerAt: reminder.triggerType === 'time' ? nextTrigger : reminder.triggerAt,
+      updatedAt: nowIso,
     };
     await this.deps.repo.saveReminder(updated);
     if (updated.triggerType === 'time') {
       await this.deps.notifications.scheduleReminder(updated);
     }
+    await this.syncScheduleWidgetsForReminder(updated);
     return updated;
   }
 
   async completeReminder(reminderId: string): Promise<ReminderItem> {
     const reminder = await this.deps.repo.getReminder(reminderId);
     if (!reminder) throw new NotFoundError('Reminder', reminderId);
+    const now = this.deps.clock.now();
+    const nowIso = this.deps.clock.nowIso();
+
+    // Recurring reminders advance to their next occurrence and re-arm the OS notification
+    if (reminder.recurrence !== 'none' && reminder.triggerType === 'time') {
+      const nextTrigger = computeNextOccurrence(reminder.triggerAt, reminder.recurrence, now);
+      const advanced: ReminderItem = {
+        ...reminder,
+        triggerAt: nextTrigger,
+        status: 'active',
+        snoozedUntil: null,
+        updatedAt: nowIso,
+      };
+      await this.deps.repo.saveReminder(advanced);
+      if (advanced.triggerAt) {
+        await this.deps.notifications.scheduleReminder(advanced);
+      }
+      if (advanced.taskId) {
+        const linkedTask = await this.deps.repo.getTask(advanced.taskId);
+        if (linkedTask && nextTrigger) {
+          await this.deps.repo.saveTask({
+            ...linkedTask,
+            dueDate: nextTrigger.slice(0, 10),
+            status: 'todo',
+            updatedAt: nowIso,
+          });
+        }
+      }
+      await this.syncScheduleWidgetsForReminder(advanced);
+      return advanced;
+    }
+
     const updated: ReminderItem = {
       ...reminder,
       status: 'completed',
-      updatedAt: this.deps.clock.nowIso(),
+      snoozedUntil: null,
+      updatedAt: nowIso,
     };
     await this.deps.repo.saveReminder(updated);
     await this.deps.notifications.cancelReminder(reminderId);
     await this.deps.geofences.unregisterPlaceReminder(reminderId);
+    await this.syncScheduleWidgetsForReminder(updated);
     return updated;
+  }
+
+  async updateReminderRecurrence(
+    reminderId: string,
+    recurrence: ReminderRecurrence
+  ): Promise<ReminderItem> {
+    const reminder = await this.deps.repo.getReminder(reminderId);
+    if (!reminder) throw new NotFoundError('Reminder', reminderId);
+    const nowIso = this.deps.clock.nowIso();
+    const updated: ReminderItem = {
+      ...reminder,
+      recurrence,
+      status: reminder.status === 'completed' && recurrence !== 'none' ? 'active' : reminder.status,
+      updatedAt: nowIso,
+    };
+    await this.deps.repo.saveReminder(updated);
+    if (updated.triggerType === 'time' && updated.triggerAt && updated.status !== 'completed') {
+      await this.deps.notifications.scheduleReminder(updated);
+    }
+    if (updated.taskId) {
+      const linkedTask = await this.deps.repo.getTask(updated.taskId);
+      if (linkedTask) {
+        await this.deps.repo.saveTask({
+          ...linkedTask,
+          recurrence,
+          updatedAt: nowIso,
+        });
+      }
+    }
+    await this.syncScheduleWidgetsForReminder(updated);
+    return updated;
+  }
+
+  // ---- Interactive Companion Micro-Widget Mutations ----
+
+  async toggleChecklistWidgetItem(
+    memoryId: string,
+    widgetId: string,
+    itemId: string
+  ): Promise<Memory> {
+    return this.updateChecklistWidget(memoryId, widgetId, (w, nowIso) =>
+      toggleChecklistItem(w, itemId, nowIso)
+    );
+  }
+
+  async addChecklistWidgetItem(
+    memoryId: string,
+    widgetId: string,
+    text: string
+  ): Promise<Memory> {
+    const clean = sanitizeUserText(text);
+    return this.updateChecklistWidget(memoryId, widgetId, (w, nowIso) =>
+      addChecklistItem(w, clean, this.deps.ids, nowIso)
+    );
+  }
+
+  async removeChecklistWidgetItem(
+    memoryId: string,
+    widgetId: string,
+    itemId: string
+  ): Promise<Memory> {
+    return this.updateChecklistWidget(memoryId, widgetId, (w, nowIso) =>
+      removeChecklistItem(w, itemId, nowIso)
+    );
+  }
+
+  async clearCheckedChecklistWidgetItems(
+    memoryId: string,
+    widgetId: string
+  ): Promise<Memory> {
+    return this.updateChecklistWidget(memoryId, widgetId, (w, nowIso) =>
+      clearCheckedChecklistItems(w, nowIso)
+    );
+  }
+
+  /**
+   * 1-tap "Send to Shopping List" action for checklist widgets embedded inside mixed notes.
+   * Appends unchecked items to the target Living List (creating it if it doesn't exist yet).
+   */
+  async sendChecklistWidgetToLivingList(
+    memoryId: string,
+    widgetId: string
+  ): Promise<{ readonly targetList: Memory; readonly addedCount: number }> {
+    const memory = await this.deps.repo.getMemory(memoryId);
+    if (!memory) throw new NotFoundError('Memory', memoryId);
+    const widget = (memory.widgets ?? []).find(
+      (w): w is ChecklistNoteWidget => w.id === widgetId && w.type === 'checklist'
+    );
+    if (!widget) throw new NotFoundError('Widget', widgetId);
+
+    const uncheckedTexts = widget.data.items.filter((it) => !it.checked).map((it) => it.text);
+    const itemsToSend =
+      uncheckedTexts.length > 0 ? uncheckedTexts : widget.data.items.map((it) => it.text);
+    const listName = widget.data.listName || 'Shopping List';
+    const nowIso = this.deps.clock.nowIso();
+
+    const allMemories = await this.deps.repo.listMemories({ includeDemo: memory.isDemoData });
+    const existingList = allMemories.find(
+      (m) =>
+        m.id !== memory.id &&
+        (m.title.toLowerCase() === listName.toLowerCase() ||
+          (m.widgets ?? []).some(
+            (w) =>
+              !w.dismissed &&
+              w.type === 'checklist' &&
+              w.data.isLivingList &&
+              w.data.listName.toLowerCase() === listName.toLowerCase()
+          ))
+    );
+
+    if (existingList) {
+      const existingCl = (existingList.widgets ?? []).find(
+        (w): w is ChecklistNoteWidget => !w.dismissed && w.type === 'checklist'
+      );
+      const baseCl: ChecklistNoteWidget = existingCl ?? {
+        id: this.deps.ids.nextId('wdg'),
+        type: 'checklist',
+        version: 1,
+        origin: 'auto',
+        confidence: 0.95,
+        title: listName,
+        data: { listName, isLivingList: true, items: [] },
+        createdAt: existingList.createdAt,
+        updatedAt: nowIso,
+      };
+      const beforeCount = baseCl.data.items.length;
+      const merged = mergeChecklistItems(baseCl, itemsToSend, this.deps.ids, nowIso);
+      const updatedList: Memory = {
+        ...existingList,
+        content: formatChecklistToBulletContent(merged),
+        widgets: replaceNoteWidget(existingList.widgets, merged),
+        aiSummary: `Living list: ${listName} (${merged.data.items.length} items).`,
+        updatedAt: nowIso,
+      };
+      await this.deps.repo.saveMemory(updatedList);
+      this.indexCoordinator?.enqueueIndexMemory(updatedList).catch(() => {});
+      return {
+        targetList: updatedList,
+        addedCount: Math.max(0, merged.data.items.length - beforeCount),
+      };
+    }
+
+    const newCl: ChecklistNoteWidget = {
+      id: this.deps.ids.nextId('wdg'),
+      type: 'checklist',
+      version: 1,
+      origin: 'user',
+      confidence: 1,
+      title: listName,
+      data: {
+        listName,
+        isLivingList: true,
+        items: itemsToSend.map((text) => ({
+          id: this.deps.ids.nextId('chk'),
+          text,
+          checked: false,
+          checkedAt: null,
+        })),
+      },
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const createdList: Memory = {
+      id: this.deps.ids.nextId('mem'),
+      modality: 'text',
+      rawText: itemsToSend.join(', '),
+      content: formatChecklistToBulletContent(newCl),
+      title: listName,
+      category: 'note',
+      categorySource: 'user',
+      aiSummary: `Living list: ${listName} (${itemsToSend.length} items).`,
+      aiKeywords: Array.from(new Set(contentTokens(`${listName} ${itemsToSend.join(' ')}`))).slice(0, 16),
+      audioAssetId: null,
+      processingStatus: 'processed',
+      processingError: null,
+      processingOrigin: 'local-offline',
+      needsReview: false,
+      clarifications: [],
+      widgets: [newCl],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      isDemoData: memory.isDemoData,
+    };
+    await this.deps.repo.saveMemory(createdList);
+    this.indexCoordinator?.enqueueIndexMemory(createdList).catch(() => {});
+    return { targetList: createdList, addedCount: itemsToSend.length };
+  }
+
+  async completeScheduleWidget(memoryId: string, widgetId: string): Promise<Memory> {
+    const memory = await this.deps.repo.getMemory(memoryId);
+    if (!memory) throw new NotFoundError('Memory', memoryId);
+    const widget = (memory.widgets ?? []).find(
+      (w): w is ScheduleNoteWidget => w.id === widgetId && w.type === 'schedule'
+    );
+    if (!widget) throw new NotFoundError('Widget', widgetId);
+
+    if (widget.data.reminderId) {
+      await this.completeReminder(widget.data.reminderId);
+      const refreshed = await this.deps.repo.getMemory(memoryId);
+      return refreshed ?? memory;
+    }
+    if (widget.data.taskId) {
+      await this.updateTaskStatus(widget.data.taskId, 'completed');
+      const refreshed = await this.deps.repo.getMemory(memoryId);
+      return refreshed ?? memory;
+    }
+
+    const updatedWidget = completeScheduleWidgetPure(widget, this.deps.clock.now());
+    const updatedMemory: Memory = {
+      ...memory,
+      widgets: replaceNoteWidget(memory.widgets, updatedWidget),
+      updatedAt: this.deps.clock.nowIso(),
+    };
+    await this.deps.repo.saveMemory(updatedMemory);
+    return updatedMemory;
+  }
+
+  async snoozeScheduleWidget(
+    memoryId: string,
+    widgetId: string,
+    preset: number | 'tomorrow'
+  ): Promise<Memory> {
+    const memory = await this.deps.repo.getMemory(memoryId);
+    if (!memory) throw new NotFoundError('Memory', memoryId);
+    const widget = (memory.widgets ?? []).find(
+      (w): w is ScheduleNoteWidget => w.id === widgetId && w.type === 'schedule'
+    );
+    if (!widget) throw new NotFoundError('Widget', widgetId);
+
+    if (widget.data.reminderId) {
+      await this.snoozeReminder(widget.data.reminderId, preset);
+      const refreshed = await this.deps.repo.getMemory(memoryId);
+      return refreshed ?? memory;
+    }
+
+    const updatedWidget = snoozeScheduleWidgetPure(widget, preset, this.deps.clock.now());
+    const updatedMemory: Memory = {
+      ...memory,
+      widgets: replaceNoteWidget(memory.widgets, updatedWidget),
+      updatedAt: this.deps.clock.nowIso(),
+    };
+    await this.deps.repo.saveMemory(updatedMemory);
+    return updatedMemory;
+  }
+
+  async updateScheduleWidgetRecurrence(
+    memoryId: string,
+    widgetId: string,
+    recurrence: ReminderRecurrence
+  ): Promise<Memory> {
+    const memory = await this.deps.repo.getMemory(memoryId);
+    if (!memory) throw new NotFoundError('Memory', memoryId);
+    const widget = (memory.widgets ?? []).find(
+      (w): w is ScheduleNoteWidget => w.id === widgetId && w.type === 'schedule'
+    );
+    if (!widget) throw new NotFoundError('Widget', widgetId);
+
+    if (widget.data.reminderId) {
+      await this.updateReminderRecurrence(widget.data.reminderId, recurrence);
+      const refreshed = await this.deps.repo.getMemory(memoryId);
+      return refreshed ?? memory;
+    }
+
+    const nowIso = this.deps.clock.nowIso();
+    const updatedWidget = updateScheduleRecurrencePure(widget, recurrence, nowIso);
+    const updatedMemory: Memory = {
+      ...memory,
+      widgets: replaceNoteWidget(memory.widgets, updatedWidget),
+      updatedAt: nowIso,
+    };
+    await this.deps.repo.saveMemory(updatedMemory);
+    return updatedMemory;
+  }
+
+  async dismissMemoryWidget(memoryId: string, widgetId: string): Promise<Memory> {
+    const memory = await this.deps.repo.getMemory(memoryId);
+    if (!memory) throw new NotFoundError('Memory', memoryId);
+    const nowIso = this.deps.clock.nowIso();
+    const updated: Memory = {
+      ...memory,
+      widgets: dismissNoteWidget(memory.widgets, widgetId, nowIso),
+      updatedAt: nowIso,
+    };
+    await this.deps.repo.saveMemory(updated);
+    return updated;
+  }
+
+  async acceptWidgetSuggestion(memoryId: string, suggestionId: string): Promise<Memory> {
+    const memory = await this.deps.repo.getMemory(memoryId);
+    if (!memory) throw new NotFoundError('Memory', memoryId);
+    const suggestion = (memory.widgetSuggestions ?? []).find((s) => s.id === suggestionId);
+    if (!suggestion) return memory;
+    const nowIso = this.deps.clock.nowIso();
+    const promoted: NoteWidget = {
+      ...suggestion.widget,
+      origin: 'user',
+      updatedAt: nowIso,
+    };
+    const updated: Memory = {
+      ...memory,
+      widgets: replaceNoteWidget(memory.widgets, promoted),
+      widgetSuggestions: (memory.widgetSuggestions ?? []).filter((s) => s.id !== suggestionId),
+      updatedAt: nowIso,
+    };
+    await this.deps.repo.saveMemory(updated);
+    return updated;
+  }
+
+  async dismissWidgetSuggestion(memoryId: string, suggestionId: string): Promise<Memory> {
+    const memory = await this.deps.repo.getMemory(memoryId);
+    if (!memory) throw new NotFoundError('Memory', memoryId);
+    const updated: Memory = {
+      ...memory,
+      widgetSuggestions: (memory.widgetSuggestions ?? []).filter((s) => s.id !== suggestionId),
+      updatedAt: this.deps.clock.nowIso(),
+    };
+    await this.deps.repo.saveMemory(updated);
+    return updated;
+  }
+
+  async attachManualWidget(
+    memoryId: string,
+    type: NoteWidgetType,
+    options?: {
+      readonly title?: string;
+      readonly items?: readonly string[];
+      readonly recurrence?: ReminderRecurrence;
+      readonly triggerAt?: string | null;
+    }
+  ): Promise<Memory> {
+    const memory = await this.deps.repo.getMemory(memoryId);
+    if (!memory) throw new NotFoundError('Memory', memoryId);
+    const now = this.deps.clock.now();
+    const nowIso = this.deps.clock.nowIso();
+
+    let created: NoteWidget;
+    if (type === 'checklist') {
+      const listName = options?.title?.trim() || 'Checklist';
+      const initialItems = (options?.items ?? [])
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .map((text) => ({
+          id: this.deps.ids.nextId('chk'),
+          text,
+          checked: false,
+          checkedAt: null,
+        }));
+      created = {
+        id: this.deps.ids.nextId('wdg'),
+        type: 'checklist',
+        version: 1,
+        origin: 'user',
+        confidence: 1,
+        title: listName,
+        data: {
+          listName,
+          isLivingList: false,
+          items: initialItems,
+        },
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+    } else {
+      const recurrence: ReminderRecurrence = options?.recurrence ?? 'daily';
+      const triggerAt = options?.triggerAt ?? computeTomorrowMorningIso(now, 9);
+      const reminder: ReminderItem = {
+        id: this.deps.ids.nextId('rem'),
+        title: options?.title?.trim() || memory.title,
+        triggerType: 'time',
+        triggerAt,
+        recurrence,
+        leadMinutes: 0,
+        locationEvent: null,
+        savedPlaceId: null,
+        placeLabel: null,
+        status: 'active',
+        snoozedUntil: null,
+        clarificationPrompt: null,
+        sourceMemoryId: memory.id,
+        taskId: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        isDemoData: memory.isDemoData,
+      };
+      await this.deps.repo.saveReminder(reminder);
+      await this.deps.notifications.scheduleReminder(reminder);
+
+      created = {
+        id: this.deps.ids.nextId('wdg'),
+        type: 'schedule',
+        version: 1,
+        origin: 'user',
+        confidence: 1,
+        title: recurrence !== 'none' ? 'Recurring Routine' : 'Reminder',
+        data: {
+          label: reminder.title,
+          triggerAt,
+          dueDate: triggerAt.slice(0, 10),
+          recurrence,
+          reminderId: reminder.id,
+          taskId: null,
+          status: 'active',
+          snoozedUntil: null,
+          lastCompletedAt: null,
+          isRelativeTimer: false,
+        },
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+    }
+
+    const updated: Memory = {
+      ...memory,
+      widgets: [...(memory.widgets ?? []), created],
+      updatedAt: nowIso,
+    };
+    await this.deps.repo.saveMemory(updated);
+    return updated;
+  }
+
+  private async updateChecklistWidget(
+    memoryId: string,
+    widgetId: string,
+    mutate: (widget: ChecklistNoteWidget, nowIso: string) => ChecklistNoteWidget
+  ): Promise<Memory> {
+    const memory = await this.deps.repo.getMemory(memoryId);
+    if (!memory) throw new NotFoundError('Memory', memoryId);
+    const target = (memory.widgets ?? []).find(
+      (w): w is ChecklistNoteWidget => w.id === widgetId && w.type === 'checklist'
+    );
+    if (!target) throw new NotFoundError('Widget', widgetId);
+
+    const nowIso = this.deps.clock.nowIso();
+    const nextWidget = mutate(target, nowIso);
+    const updated: Memory = {
+      ...memory,
+      // Keep bullet content synchronized for dedicated Living Lists so Vault search & Q&A stay fresh
+      content: nextWidget.data.isLivingList
+        ? formatChecklistToBulletContent(nextWidget) || memory.content
+        : memory.content,
+      widgets: replaceNoteWidget(memory.widgets, nextWidget),
+      updatedAt: nowIso,
+    };
+    await this.deps.repo.saveMemory(updated);
+    this.indexCoordinator?.enqueueIndexMemory(updated).catch(() => {});
+    return updated;
+  }
+
+  private async syncScheduleWidgetsForReminder(reminder: ReminderItem): Promise<void> {
+    if (!reminder.sourceMemoryId) return;
+    const memory = await this.deps.repo.getMemory(reminder.sourceMemoryId);
+    if (!memory || !memory.widgets || memory.widgets.length === 0) return;
+
+    let changed = false;
+    const nowIso = this.deps.clock.nowIso();
+    const nextWidgets = memory.widgets.map((w): NoteWidget => {
+      if (w.type !== 'schedule' || w.data.reminderId !== reminder.id) return w;
+      changed = true;
+      return {
+        ...w,
+        updatedAt: nowIso,
+        data: {
+          ...w.data,
+          triggerAt: reminder.triggerAt,
+          dueDate: reminder.triggerAt ? reminder.triggerAt.slice(0, 10) : w.data.dueDate,
+          recurrence: reminder.recurrence,
+          status:
+            reminder.status === 'snoozed'
+              ? 'snoozed'
+              : reminder.status === 'completed'
+                ? 'completed'
+                : 'active',
+          snoozedUntil: reminder.snoozedUntil,
+        },
+      };
+    });
+
+    if (changed) {
+      await this.deps.repo.saveMemory({
+        ...memory,
+        widgets: nextWidgets,
+        updatedAt: nowIso,
+      });
+    }
+  }
+
+  private async syncScheduleWidgetsForTask(task: TaskItem): Promise<void> {
+    if (!task.sourceMemoryId) return;
+    const memory = await this.deps.repo.getMemory(task.sourceMemoryId);
+    if (!memory || !memory.widgets || memory.widgets.length === 0) return;
+
+    let changed = false;
+    const nowIso = this.deps.clock.nowIso();
+    const nextWidgets = memory.widgets.map((w): NoteWidget => {
+      if (w.type !== 'schedule' || w.data.taskId !== task.id) return w;
+      changed = true;
+      return {
+        ...w,
+        updatedAt: nowIso,
+        data: {
+          ...w.data,
+          dueDate: task.dueDate,
+          recurrence: task.recurrence ?? w.data.recurrence,
+          status: task.status === 'completed' ? 'completed' : 'active',
+        },
+      };
+    });
+
+    if (changed) {
+      await this.deps.repo.saveMemory({
+        ...memory,
+        widgets: nextWidgets,
+        updatedAt: nowIso,
+      });
+    }
   }
 
   async deleteReminder(reminderId: string): Promise<void> {

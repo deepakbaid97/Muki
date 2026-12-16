@@ -1,3 +1,5 @@
+import type { NoteWidget, WidgetSuggestion } from '../widgets/types';
+
 export const MEMORY_CATEGORIES = [
   'note',
   'task',
@@ -101,6 +103,10 @@ export interface Memory {
   readonly clarifications: readonly ClarificationRequest[];
   /** Proper-noun auto-corrections and disambiguation suggestions tracked for undo/confirm */
   readonly nounCorrections?: readonly NounCorrectionRecord[];
+  /** Adaptive structured micro-widgets accompanying this note (checklists, schedules, etc.) */
+  readonly widgets?: readonly NoteWidget[];
+  /** Optional moderate-confidence widget suggestions shown as quiet 1-tap chips */
+  readonly widgetSuggestions?: readonly WidgetSuggestion[];
   readonly createdAt: string;
   readonly updatedAt: string;
   /** Strictly separates optional sample/onboarding data from real user captures */
@@ -138,6 +144,7 @@ export interface TaskItem {
   readonly status: TaskStatus;
   readonly priority: TaskPriority;
   readonly dueDate: string | null; // ISO-8601 date or datetime
+  readonly recurrence?: ReminderRecurrence;
   readonly estimatedMinutes: number;
   readonly relatedProjectId: string | null;
   readonly relatedPersonId: string | null;
@@ -149,7 +156,13 @@ export interface TaskItem {
 }
 
 export type ReminderTriggerType = 'time' | 'location';
-export type ReminderRecurrence = 'none' | 'daily' | 'weekly' | 'monthly';
+export type ReminderRecurrence =
+  | 'none'
+  | 'daily'
+  | 'weekdays'
+  | 'weekly'
+  | 'biweekly'
+  | 'monthly';
 export type LocationEventType = 'arrive' | 'leave';
 export type ReminderStatus =
   | 'active'
@@ -276,6 +289,7 @@ export interface ExtractedTaskDraft {
   readonly description: string;
   readonly priority: TaskPriority;
   readonly dueDate: string | null;
+  readonly recurrence?: ReminderRecurrence;
   readonly estimatedMinutes: number;
   readonly personName: string | null;
   readonly projectName: string | null;
@@ -286,6 +300,7 @@ export interface ExtractedReminderDraft {
   readonly triggerType: ReminderTriggerType;
   readonly triggerAt: string | null;
   readonly recurrence: ReminderRecurrence;
+  readonly isRelativeTimer?: boolean;
   readonly locationEvent: LocationEventType | null;
   readonly placeLabel: string | null;
   readonly needsClarification: boolean;
@@ -303,6 +318,12 @@ export interface ExtractedListAdditionDraft {
   readonly items: readonly string[];
 }
 
+export interface ExtractedListMutationDraft {
+  readonly listName: string | null;
+  readonly items: readonly string[];
+  readonly action: 'check' | 'remove';
+}
+
 export interface ExtractionResult {
   readonly primaryCategory: MemoryCategory;
   readonly secondaryCategories: readonly MemoryCategory[];
@@ -316,6 +337,7 @@ export interface ExtractionResult {
   readonly commitments: readonly ExtractedCommitmentDraft[];
   readonly clarifications: readonly ClarificationRequest[];
   readonly listAddition?: ExtractedListAdditionDraft;
+  readonly listMutation?: ExtractedListMutationDraft;
   readonly origin: ProcessingOrigin;
 }
 

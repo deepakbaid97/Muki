@@ -1,0 +1,305 @@
+import {
+  ChecklistItem,
+  ChecklistWidgetData,
+  ChecklistWidgetDataSchema,
+} from '../types';
+import {
+  WidgetCandidate,
+  WidgetDetectionContext,
+  WidgetDetectorPlugin,
+} from '../registry';
+
+function toTitleCase(raw: string): string {
+  return raw
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(' ');
+}
+
+const INVALID_LIST_NAME_WORDS = new Set([
+  'add',
+  'put',
+  'remove',
+  'delete',
+  'certain',
+  'things',
+  'thing',
+  'stuff',
+  'something',
+  'anything',
+  'different',
+  'feature',
+  'features',
+  'the',
+  'a',
+  'an',
+  'in',
+  'on',
+  'to',
+  'into',
+  'onto',
+  'for',
+  'of',
+  'with',
+  'that',
+  'this',
+  'able',
+  'should',
+  'would',
+  'could',
+  'want',
+  'need',
+  'their',
+  'your',
+  'its',
+  'app',
+  'application',
+]);
+
+/**
+ * Validates that a captured list name is a concise 1-2 word noun phrase
+ * (e.g. "Grocery", "Shopping", "Goa Packing", "Pharmacy"), never a runaway sentence fragment.
+ */
+function isValidListName(rawName: string): boolean {
+  const cleaned = rawName.trim();
+  if (!cleaned || cleaned.length > 24) return false;
+  const words = cleaned.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length < 1 || words.length > 2) return false;
+  if (words.some((w) => INVALID_LIST_NAME_WORDS.has(w))) return false;
+  return true;
+}
+
+/**
+ * Rejects vague/abstract phrases or full sentence fragments disguised as list items
+ * (e.g. "certain things", "one should be able", "few features in the application").
+ */
+const SENTENCE_OR_VAGUE_ITEM_RE =
+  /\b(should\s+be|would\s+be|could\s+be|be\s+able|one\s+is|another\s+would|certain\s+things?|something|anything|everything|nothing|few\s+features?|features?\s+in|application|speaking\s+in|voice\s+notes?|pull\s+request)\b/i;
+
+function isConciseChecklistItem(item: string): boolean {
+  if (item.length < 2 || item.length > 48) return false;
+  const words = item.split(/\s+/).filter(Boolean);
+  if (words.length > 5) return false;
+  if (SENTENCE_OR_VAGUE_ITEM_RE.test(item)) return false;
+  return true;
+}
+
+function splitListItems(raw: string): string[] {
+  const cleaned = raw
+    .replace(
+      /\s+(?:before|by|after|tomorrow|today|tonight|on\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b.*$/i,
+      ''
+    )
+    .trim();
+
+  const parts = cleaned
+    .split(/\s*,\s*|\s+and\s+|\s*&\s*|\n+/i)
+    .map((item) =>
+      item
+        .replace(/^(?:[-*•\u2022]|\d+[.)])\s*/, '')
+        .replace(/^(?:some|a|an|the|also)\s+/i, '')
+        .replace(/[.!?]+$/, '')
+        .trim()
+    )
+    .filter(isConciseChecklistItem);
+
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const it of parts) {
+    const k = it.toLowerCase();
+    if (!seen.has(k)) {
+      seen.add(k);
+      deduped.push(it.charAt(0).toUpperCase() + it.slice(1));
+    }
+  }
+  return deduped;
+}
+
+function buildItems(
+  texts: readonly string[],
+  ctx: WidgetDetectionContext
+): ChecklistItem[] {
+  return texts.map((text) => ({
+    id: ctx.ids.nextId('chk'),
+    text,
+    checked: false,
+    checkedAt: null,
+  }));
+}
+
+/**
+ * Negative guard against past-tense anecdotes ("we bought a house last year")
+ * or casual preferences ("I love oat milk in my coffee").
+ */
+const PAST_OR_CASUAL_RE =
+  /\b(yesterday|last\s+(?:week|month|year|night)|we\s+bought|i\s+bought|i\s+like|i\s+love|prefer|tastes?)\b/i;
+
+/**
+ * Negative guard against hypothetical / meta-discussion about lists or app features
+ * (e.g. "one should be able to add certain things in the shopping list",
+ * "I have an idea for an app… add different shopping lists").
+ */
+const META_OR_HYPOTHETICAL_RE =
+  /\b(should\s+be\s+able\s+to|be\s+able\s+to|would\s+be\s+to|users?\s+(?:can|could|should)|people\s+(?:can|could|should)|idea\s+for\s+an?\s+app|features?\s+in\s+the\s+app(?:lication)?|different\s+shopping\s+lists?)\b/i;
+
+export const checklistWidgetPlugin: WidgetDetectorPlugin<'checklist', ChecklistWidgetData> = {
+  type: 'checklist',
+  displayName: 'Checklist',
+  priority: 20,
+  schema: ChecklistWidgetDataSchema,
+
+  detect(ctx: WidgetDetectionContext): readonly WidgetCandidate<'checklist', ChecklistWidgetData>[] {
+    // 1. Pure Living List addition already parsed by LocalNluExtractor
+    if (ctx.extracted.listAddition && ctx.extracted.listAddition.items.length > 0) {
+      const { listName, items } = ctx.extracted.listAddition;
+      return [
+        {
+          type: 'checklist',
+          title: listName,
+          confidence: 0.95,
+          reason: 'Explicit living list addition',
+          matchedClause: ctx.text,
+          data: {
+            listName,
+            isLivingList: true,
+            items: buildItems(items, ctx),
+          },
+        },
+      ];
+    }
+
+    const candidates: WidgetCandidate<'checklist', ChecklistWidgetData>[] = [];
+
+    // 2. Clause-level explicit list additions inside mixed notes:
+    //    e.g. "Dr. Mehta said vitamin D is low. Also add Vitamin D3 drops and oats to my shopping list."
+    //    Strictly anchored to the start of a command clause and bounded to a concise 1-2 word list name.
+    for (const clause of ctx.clauses) {
+      if (META_OR_HYPOTHETICAL_RE.test(clause)) continue;
+
+      const clauseListMatch = clause.match(
+        /^(?:please\s+|remember\s+to\s+|don't\s+forget\s+to\s+|need\s+to\s+|i\s+need\s+to\s+)?(?:add|put)\s+([^.!?]{2,110}?)\s+(?:to|on|onto|in|into)\s+(?:my|the|our)\s+([a-z0-9]+(?:\s+[a-z0-9-]+)?)\s+list(?:[.!?]|$)/i
+      );
+      if (clauseListMatch) {
+        const rawItemsStr = clauseListMatch[1]!.trim();
+        const rawListName = clauseListMatch[2]!.trim();
+        // Reject if rawItems itself contains another "add"/"put" verb or nested clause
+        if (
+          isValidListName(rawListName) &&
+          !/\b(add|put|should|would|could|able\s+to)\b/i.test(rawItemsStr)
+        ) {
+          const items = splitListItems(rawItemsStr);
+          if (items.length > 0) {
+            const listName = `${toTitleCase(rawListName)} List`;
+            candidates.push({
+              type: 'checklist',
+              title: listName,
+              confidence: 0.92,
+              reason: 'Embedded list addition clause in mixed note',
+              matchedClause: clause,
+              data: {
+                listName,
+                isLivingList: false,
+                items: buildItems(items, ctx),
+              },
+            });
+            continue;
+          }
+        }
+      }
+
+      // 3. Explicit multi-item shopping / packing intent (requires >= 2 distinct concise items!)
+      if (PAST_OR_CASUAL_RE.test(clause)) continue;
+
+      const buyMatch = clause.match(
+        /^(?:please\s+|i\s+)?(?:need\s+to\s+|remember\s+to\s+|don't\s+forget\s+to\s+|gotta\s+|should\s+)?(?:buy|pick\s+up|grab|get\s+groceries\s*[:-]?|order)\s+([^.!?]{4,110})$/i
+      );
+      if (buyMatch) {
+        const rawRest = buyMatch[1]!;
+        // Guard: must have an explicit list separator (comma or "and" / "&") and >= 2 concise items
+        if (/,|\band\b|&/i.test(rawRest)) {
+          const items = splitListItems(rawRest);
+          if (items.length >= 2) {
+            candidates.push({
+              type: 'checklist',
+              title: 'Shopping List',
+              confidence: 0.86,
+              reason: 'Multi-item shopping intent',
+              matchedClause: clause,
+              data: {
+                listName: 'Shopping List',
+                isLivingList: false,
+                items: buildItems(items, ctx),
+              },
+            });
+            continue;
+          }
+        }
+      }
+
+      const packMatch = clause.match(
+        /^(?:please\s+|i\s+)?(?:need\s+to\s+|remember\s+to\s+|don't\s+forget\s+to\s+)?(?:pack|bring)\s+([^.!?]{4,110})$/i
+      );
+      if (packMatch && /,|\band\b|&/i.test(packMatch[1]!)) {
+        const items = splitListItems(packMatch[1]!);
+        if (items.length >= 2) {
+          candidates.push({
+            type: 'checklist',
+            title: 'Packing List',
+            confidence: 0.85,
+            reason: 'Multi-item packing intent',
+            matchedClause: clause,
+            data: {
+              listName: 'Packing List',
+              isLivingList: false,
+              items: buildItems(items, ctx),
+            },
+          });
+        }
+      }
+    }
+
+    if (candidates.length > 0) {
+      return candidates;
+    }
+
+    // 4. Moderate-confidence quiet suggestion (0.65): typed multiline bullet/numbered list (3+ lines)
+    const lines = ctx.text
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const bulletLines = lines.filter((l) => /^(?:[-*•\u2022]|\d+[.)])\s+\S+/.test(l));
+    if (bulletLines.length >= 3) {
+      const items = bulletLines
+        .map((l) => l.replace(/^(?:[-*•\u2022]|\d+[.)])\s+/, '').trim())
+        .filter(isConciseChecklistItem);
+      if (items.length >= 3) {
+        return [
+          {
+            type: 'checklist',
+            title: 'Checklist',
+            confidence: 0.65,
+            reason: 'Structured bullet list detected',
+            matchedClause: ctx.text.slice(0, 120),
+            suggestionPrompt: 'Turn into interactive checklist?',
+            data: {
+              listName: 'Checklist',
+              isLivingList: false,
+              items: buildItems(items, ctx),
+            },
+          },
+        ];
+      }
+    }
+
+    return [];
+  },
+
+  summarizeForSearch(data: ChecklistWidgetData): string {
+    if (data.items.length === 0) return data.listName;
+    const unchecked = data.items.filter((it) => !it.checked).map((it) => it.text);
+    const all = data.items.map((it) => it.text);
+    return `${data.listName}: ${(unchecked.length > 0 ? unchecked : all).join(', ')}`;
+  },
+};

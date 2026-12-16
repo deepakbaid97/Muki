@@ -23,9 +23,17 @@ import {
   SystemClock,
 } from './test-adapters';
 
-import { REMINDER_CHANNEL_ID, reminderNotificationId } from './notification-helpers';
+import {
+  REMINDER_CHANNEL_ID,
+  buildNotificationTriggerInput,
+  reminderNotificationId,
+} from './notification-helpers';
 
-export { REMINDER_CHANNEL_ID, reminderNotificationId } from './notification-helpers';
+export {
+  REMINDER_CHANNEL_ID,
+  buildNotificationTriggerInput,
+  reminderNotificationId,
+} from './notification-helpers';
 
 let notificationHandlerConfigured = false;
 
@@ -80,8 +88,9 @@ class ExpoNotificationAdapter implements NotificationPort {
   async scheduleReminder(reminder: ReminderItem): Promise<string | null> {
     if (Platform.OS === 'web' || !reminder.triggerAt) return null;
     try {
-      const targetDate = new Date(reminder.triggerAt);
-      if (Number.isNaN(targetDate.getTime()) || targetDate.getTime() <= Date.now()) {
+      const platform = Platform.OS === 'ios' ? 'ios' : 'android';
+      const triggerSpec = buildNotificationTriggerInput(reminder, platform);
+      if (!triggerSpec) {
         return null;
       }
       ensureNotificationHandlerConfigured();
@@ -93,18 +102,44 @@ class ExpoNotificationAdapter implements NotificationPort {
       // Cancel any prior schedule for this reminder ID before re-scheduling
       await Notifications.cancelScheduledNotificationAsync(identifier).catch(() => {});
 
+      const trigger: Notifications.SchedulableNotificationTriggerInput =
+        triggerSpec.type === 'daily'
+          ? {
+              type: Notifications.SchedulableTriggerInputTypes.DAILY,
+              hour: triggerSpec.hour,
+              minute: triggerSpec.minute,
+              channelId: triggerSpec.channelId,
+            }
+          : triggerSpec.type === 'weekly'
+            ? {
+                type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
+                weekday: triggerSpec.weekday,
+                hour: triggerSpec.hour,
+                minute: triggerSpec.minute,
+                channelId: triggerSpec.channelId,
+              }
+            : triggerSpec.type === 'monthly'
+              ? {
+                  type: Notifications.SchedulableTriggerInputTypes.MONTHLY,
+                  day: triggerSpec.day,
+                  hour: triggerSpec.hour,
+                  minute: triggerSpec.minute,
+                  channelId: triggerSpec.channelId,
+                }
+              : {
+                  type: Notifications.SchedulableTriggerInputTypes.DATE,
+                  date: triggerSpec.date,
+                  channelId: triggerSpec.channelId,
+                };
+
       const notifId = await Notifications.scheduleNotificationAsync({
         identifier,
         content: {
-          title: 'Muki Reminder',
+          title: reminder.recurrence !== 'none' ? 'Muki Routine' : 'Muki Reminder',
           body: reminder.title,
           sound: 'default',
         },
-        trigger: {
-          type: Notifications.SchedulableTriggerInputTypes.DATE,
-          date: targetDate,
-          channelId: Platform.OS === 'android' ? REMINDER_CHANNEL_ID : undefined,
-        },
+        trigger,
       });
       return notifId;
     } catch {

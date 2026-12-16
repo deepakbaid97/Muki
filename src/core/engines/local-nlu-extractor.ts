@@ -2,6 +2,7 @@ import {
   ClarificationRequest,
   ExtractedCommitmentDraft,
   ExtractedListAdditionDraft,
+  ExtractedListMutationDraft,
   ExtractedReminderDraft,
   ExtractedTaskDraft,
   ExtractionResult,
@@ -11,6 +12,7 @@ import {
   SavedPlace,
   TaskPriority,
 } from '../domain/types';
+import { formatLocalDateTimeIso, formatLocalDateYmd } from './recurrence-engine';
 import { ExtractionProvider } from '../ports/interfaces';
 import { validateExtractionResult } from '../security/privacy-guard';
 import { contentTokens } from './text-utils';
@@ -91,28 +93,135 @@ interface ParsedTemporal {
   triggerAt: string | null; // YYYY-MM-DDTHH:MM:00 (local wall-clock time!)
   hasExplicitTime: boolean;
   recurrence: ReminderRecurrence;
+  isRelativeTimer: boolean;
   isAmbiguous: boolean;
   rawPhrase: string | null;
+}
+
+function parseRelativeMinutes(lower: string): { totalMinutes: number; rawPhrase: string } | null {
+  const hrsAndMins = lower.match(
+    /\bin\s+(?:(\d+|an|a|one|two|three)\s*(?:hours?|hrs?))\s*(?:and\s*)?(?:(\d+)\s*(?:minutes?|mins?))?\b/i
+  );
+  if (hrsAndMins) {
+    const hRaw = hrsAndMins[1]!.toLowerCase();
+    const hNum =
+      hRaw === 'an' || hRaw === 'a' || hRaw === 'one'
+        ? 1
+        : hRaw === 'two'
+          ? 2
+          : hRaw === 'three'
+            ? 3
+            : Number(hRaw);
+    const mNum = hrsAndMins[2] ? Number(hrsAndMins[2]) : 0;
+    const total = hNum * 60 + mNum;
+    if (total > 0 && total <= 72 * 60) {
+      return { totalMinutes: total, rawPhrase: hrsAndMins[0] };
+    }
+  }
+  const minsOnly = lower.match(/\bin\s+(\d+|a|an|half\s+an)\s*(?:minutes?|mins?|min)\b/i);
+  if (minsOnly) {
+    const raw = minsOnly[1]!.toLowerCase();
+    const mNum = raw.startsWith('half') ? 30 : raw === 'a' || raw === 'an' ? 1 : Number(raw);
+    if (mNum > 0 && mNum <= 24 * 60) {
+      return { totalMinutes: mNum, rawPhrase: minsOnly[0] };
+    }
+  }
+  if (/\bin\s+half\s+an\s+hour\b/i.test(lower)) {
+    return { totalMinutes: 30, rawPhrase: 'in half an hour' };
+  }
+  return null;
 }
 
 function parseTemporal(text: string, now: Date): ParsedTemporal {
   const lower = text.toLowerCase();
   const time = parseTimeOfDay(text);
 
+  // 1. Relative timer ("in 20 minutes", "in 2 hours", "in half an hour")
+  const rel = parseRelativeMinutes(lower);
+  if (rel) {
+    const target = new Date(now.getTime() + rel.totalMinutes * 60_000);
+    return {
+      dueDate: formatLocalDateYmd(target),
+      triggerAt: formatLocalDateTimeIso(target),
+      hasExplicitTime: true,
+      recurrence: 'none',
+      isRelativeTimer: true,
+      isAmbiguous: false,
+      rawPhrase: rel.rawPhrase,
+    };
+  }
+
   let recurrence: ReminderRecurrence = 'none';
-  if (/\bevery\s+day\b|\bdaily\b/i.test(lower)) recurrence = 'daily';
-  else if (
-    /\bevery\s+week\b|\bweekly\b|\bevery\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i.test(
+  if (
+    /\bevery\s+weekday\b|\bon\s+weekdays\b|\bweekdays\s+only\b|\bmonday\s*(?:to|through|-)\s*friday\b/i.test(
+      lower
+    )
+  ) {
+    recurrence = 'weekdays';
+  } else if (
+    /\bevery\s+(?:2|two)\s+weeks?\b|\bevery\s+other\s+week\b|\bbi-?weekly\b/i.test(lower)
+  ) {
+    recurrence = 'biweekly';
+  } else if (
+    /\bevery\s+day\b|\beveryday\b|\bdaily\b|\bevery\s+(?:morning|evening|night)\b/i.test(lower)
+  ) {
+    recurrence = 'daily';
+  } else if (
+    /\bevery\s+week\b|\bweekly\b|\bevery\s+(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i.test(
       lower
     )
   ) {
     recurrence = 'weekly';
-  } else if (/\bevery\s+month\b|\bmonthly\b/i.test(lower)) recurrence = 'monthly';
+  } else if (
+    /\bevery\s+month\b|\bmonthly\b|\b(?:on\s+the\s+)?\d{1,2}(?:st|nd|rd|th)?\s+of\s+every\s+month\b|\bevery\s+\d{1,2}(?:st|nd|rd|th)\s+of\s+the\s+month\b/i.test(
+      lower
+    )
+  ) {
+    recurrence = 'monthly';
+  }
+
+  // Infer sensible time-of-day default when phrase says "every morning" / "every night" / "every evening"
+  let inferredTime = time;
+  if (!inferredTime) {
+    if (/\bevery\s+morning\b/i.test(lower)) inferredTime = { hour: 9, minute: 0 };
+    else if (/\bevery\s+evening\b/i.test(lower)) inferredTime = { hour: 19, minute: 0 };
+    else if (/\bevery\s+night\b/i.test(lower)) inferredTime = { hour: 21, minute: 0 };
+  }
 
   let targetDate: Date | null = null;
   let rawPhrase: string | null = null;
 
-  if (/\btoday\b|\btonight\b/i.test(lower)) {
+  // Monthly specific day ("on the 1st of every month", "every 15th of the month")
+  const monthlyDayMatch = lower.match(
+    /\b(?:on\s+the\s+|every\s+)?(\d{1,2})(?:st|nd|rd|th)?\s+of\s+(?:every|each|the)\s+month\b/i
+  );
+  if (monthlyDayMatch) {
+    const dayNum = Math.min(31, Math.max(1, Number(monthlyDayMatch[1])));
+    const candidateThisMonth = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      Math.min(dayNum, new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()),
+      inferredTime?.hour ?? 9,
+      inferredTime?.minute ?? 0,
+      0,
+      0
+    );
+    if (candidateThisMonth.getTime() <= now.getTime()) {
+      const nextMonthDays = new Date(now.getFullYear(), now.getMonth() + 2, 0).getDate();
+      targetDate = new Date(
+        now.getFullYear(),
+        now.getMonth() + 1,
+        Math.min(dayNum, nextMonthDays),
+        inferredTime?.hour ?? 9,
+        inferredTime?.minute ?? 0,
+        0,
+        0
+      );
+    } else {
+      targetDate = candidateThisMonth;
+    }
+    rawPhrase = monthlyDayMatch[0];
+  } else if (/\btoday\b|\btonight\b/i.test(lower)) {
     targetDate = new Date(now.getTime());
     rawPhrase = 'today';
   } else if (/\btomorrow\b/i.test(lower)) {
@@ -158,27 +267,58 @@ function parseTemporal(text: string, now: Date): ParsedTemporal {
   }
 
   const ambiguousMatch = lower.match(/\b(sometime\s+soon|sometime|later\s+on|eventually|soon)\b/);
-  if (!targetDate && !time && ambiguousMatch) {
+  if (!targetDate && !inferredTime && recurrence === 'none' && ambiguousMatch) {
     return {
       dueDate: null,
       triggerAt: null,
       hasExplicitTime: false,
       recurrence,
+      isRelativeTimer: false,
       isAmbiguous: true,
       rawPhrase: ambiguousMatch[1] ?? 'soon',
     };
   }
 
-  if (!targetDate && time) {
-    targetDate = new Date(now.getTime());
-    rawPhrase = 'today';
+  // Default anchor date for explicit recurrence or explicit clock time without a date
+  if (!targetDate && (inferredTime || recurrence !== 'none')) {
+    const candidate = new Date(now.getTime());
+    const h = inferredTime ? inferredTime.hour : 9;
+    const m = inferredTime ? inferredTime.minute : 0;
+    candidate.setHours(h, m, 0, 0);
+
+    if (recurrence === 'weekdays') {
+      if (candidate.getTime() <= now.getTime()) {
+        candidate.setDate(candidate.getDate() + 1);
+      }
+      while (candidate.getDay() === 0 || candidate.getDay() === 6) {
+        candidate.setDate(candidate.getDate() + 1);
+      }
+      targetDate = candidate;
+      rawPhrase = rawPhrase ?? 'weekdays';
+    } else if (recurrence === 'biweekly') {
+      targetDate = addDays(now, 14);
+      rawPhrase = rawPhrase ?? 'biweekly';
+    } else if (recurrence === 'monthly') {
+      targetDate = new Date(now.getFullYear(), now.getMonth() + 1, now.getDate());
+      rawPhrase = rawPhrase ?? 'monthly';
+    } else if (recurrence === 'weekly') {
+      targetDate = addDays(now, 7);
+      rawPhrase = rawPhrase ?? 'weekly';
+    } else {
+      // daily or explicit time today
+      if (recurrence === 'daily' && candidate.getTime() <= now.getTime()) {
+        candidate.setDate(candidate.getDate() + 1);
+      }
+      targetDate = candidate;
+      rawPhrase = rawPhrase ?? 'today';
+    }
   }
 
   const dueDate = targetDate ? formatDateYmd(targetDate) : null;
   let triggerAt: string | null = null;
   if (dueDate) {
-    const hour = time ? time.hour : 9;
-    const minute = time ? time.minute : 0;
+    const hour = inferredTime ? inferredTime.hour : 9;
+    const minute = inferredTime ? inferredTime.minute : 0;
     // Local wall-clock ISO timestamp so 10:00 AM always stays 10:00 AM in user's local timezone
     triggerAt = `${dueDate}T${pad2(hour)}:${pad2(minute)}:00`;
   }
@@ -186,8 +326,9 @@ function parseTemporal(text: string, now: Date): ParsedTemporal {
   return {
     dueDate,
     triggerAt,
-    hasExplicitTime: time !== null,
+    hasExplicitTime: inferredTime !== null,
     recurrence,
+    isRelativeTimer: false,
     isAmbiguous: false,
     rawPhrase,
   };
@@ -313,7 +454,66 @@ function parseListAddition(text: string): ExtractedListAdditionDraft | null {
   };
 }
 
-function splitIntoClauses(text: string): string[] {
+function parseListMutation(text: string): ExtractedListMutationDraft | null {
+  // Explicit remove: "Remove eggs from my grocery list", "Take milk off my shopping list"
+  const removeMatch = text.match(
+    /^(?:please\s+)?(?:remove|delete|take\s+off|clear)\s+(.+?)\s+(?:from|off(?:\s+of)?)\s+(?:my|the|our)?\s*([a-z0-9][a-z0-9\s-]{1,36}?)\s+list(?:[.!?]|$)/i
+  );
+  if (removeMatch) {
+    const items = removeMatch[1]!
+      .split(/\s*,\s*|\s+and\s+|\s*&\s*/i)
+      .map((item) => item.replace(/^(?:some|a|an|the)\s+/i, '').replace(/[.!?]+$/, '').trim())
+      .filter((item) => item.length >= 2);
+    if (items.length > 0) {
+      return {
+        listName: `${toTitleCase(removeMatch[2]!)} List`,
+        items,
+        action: 'remove',
+      };
+    }
+  }
+
+  // Explicit check-off: "Check off milk and eggs on my grocery list", "Bought milk and eggs"
+  const explicitCheck = text.match(
+    /^(?:please\s+)?(?:check\s+off|cross\s+off|mark\s+off|done\s+with)\s+(.+?)(?:\s+(?:from|on|in)\s+(?:my|the|our)?\s*([a-z0-9][a-z0-9\s-]{1,36}?)\s+list)?(?:[.!?]|$)/i
+  );
+  if (explicitCheck) {
+    const items = explicitCheck[1]!
+      .split(/\s*,\s*|\s+and\s+|\s*&\s*/i)
+      .map((item) => item.replace(/^(?:some|a|an|the)\s+/i, '').replace(/[.!?]+$/, '').trim())
+      .filter((item) => item.length >= 2);
+    if (items.length > 0) {
+      return {
+        listName: explicitCheck[2] ? `${toTitleCase(explicitCheck[2])} List` : null,
+        items,
+        action: 'check',
+      };
+    }
+  }
+
+  // Short spoken check-off ("Bought milk and eggs", "Got bread from the store")
+  // Note: MukiService only applies this if an active living list actually contains matching items!
+  const boughtMatch = text.match(
+    /^(?:i\s+)?(?:just\s+)?(?:bought|picked\s+up|got)\s+(.+?)(?:\s+(?:from\s+the\s+store|at\s+the\s+store|already))?(?:[.!?]|$)/i
+  );
+  if (boughtMatch && !/\b(yesterday|last\s+(?:week|month|year)|house|car|laptop|phone|ticket)\b/i.test(text)) {
+    const items = boughtMatch[1]!
+      .split(/\s*,\s*|\s+and\s+|\s*&\s*/i)
+      .map((item) => item.replace(/^(?:some|a|an|the)\s+/i, '').replace(/[.!?]+$/, '').trim())
+      .filter((item) => item.length >= 2 && item.split(/\s+/).length <= 4);
+    if (items.length > 0 && items.length <= 8) {
+      return {
+        listName: null,
+        items,
+        action: 'check',
+      };
+    }
+  }
+
+  return null;
+}
+
+export function splitIntoClauses(text: string): string[] {
   const sentences = text
     .split(/(?<=[.!?])\s+/)
     .map((s) => s.trim())
@@ -321,7 +521,7 @@ function splitIntoClauses(text: string): string[] {
   const clauses: string[] = [];
   for (const sentence of sentences) {
     const parts = sentence.split(
-      /(?:,\s*|\s+)(?=(?:also\s+remind\s+me|and\s+also\s+|oh\s+and\s+|and\s+remind\s+me\b|plus\s+remind\s+me\b))/i
+      /(?:,\s*|\s+)(?=(?:also\s+(?:remind\s+me|add\s+|put\s+)|and\s+also\s+|oh\s+and\s+|and\s+remind\s+me\b|and\s+(?:add|put)\s+.+?\s+(?:to|on|in)\s+(?:my|the|our)?\s*[a-z0-9\s-]+\s+list\b|plus\s+remind\s+me\b))/i
     );
     for (const part of parts) {
       const cleaned = part
@@ -338,7 +538,15 @@ function cleanActionTitle(raw: string): string {
   const trimmed = normalized
     .replace(/^.*?\bi\s+promised\s+[A-Z][a-z]+\s+(?:that\s+)?i\s+would\s+/i, '')
     .replace(
-      /^(?:also\s+|oh\s+and\s+)?(?:remind\s+me\s+to|i\s+want\s+to|i'd\s+like\s+to|i\s+would\s+like\s+to|i\s+plan\s+to|i'm\s+going\s+to|i\s+need\s+to|i\s+should|i\s+have\s+to|i\s+must|i\s+promised\s+[A-Z][a-z]+\s+(?:that\s+)?i\s+would|please)\s+/i,
+      /^(?:also\s+|oh\s+and\s+)?(?:remind\s+me\s+(?:in\s+(?:\d+|a|an|half\s+an|one|two|three)\s*(?:hours?|hrs?|minutes?|mins?|min)(?:\s*(?:and\s*)?\d+\s*(?:minutes?|mins?))?\s+)?(?:to\s+)?|i\s+want\s+to\s+|i'd\s+like\s+to\s+|i\s+would\s+like\s+to\s+|i\s+plan\s+to\s+|i'm\s+going\s+to\s+|i\s+need\s+to\s+|i\s+should\s+|i\s+have\s+to\s+|i\s+must\s+|i\s+promised\s+[A-Z][a-z]+\s+(?:that\s+)?i\s+would\s+|please\s+)/i,
+      ''
+    )
+    .replace(
+      /,?\s*(?:every\s+(?:day|morning|evening|night|weekday|week|month|other\s+week|(?:2|two)\s+weeks?|(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday))|on\s+weekdays|daily|weekly|bi-?weekly|monthly|(?:on\s+the\s+)?\d{1,2}(?:st|nd|rd|th)?\s+of\s+every\s+month)/gi,
+      ''
+    )
+    .replace(
+      /,?\s*\bin\s+(?:\d+|a|an|half\s+an|one|two|three)\s*(?:hours?|hrs?|minutes?|mins?|min)(?:\s*(?:and\s*)?\d+\s*(?:minutes?|mins?))?\b/gi,
       ''
     )
     .replace(
@@ -351,6 +559,7 @@ function cleanActionTitle(raw: string): string {
     )
     .replace(/,?\s*at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/gi, '')
     .replace(/\s+(?:when\s+i\s+(?:get|reach|arrive|leave).*|by\s+\w+|before\s+\w+)\.?$/i, '')
+    .replace(/^(?:to)\s+/i, '')
     .replace(/\s*\.\s*(?=to\s+)/gi, ' ')
     .replace(/\s*,\s*/g, ' ')
     .replace(/\s+/g, ' ')
@@ -620,6 +829,7 @@ export class LocalNluExtractor implements ExtractionProvider {
           triggerType: 'time',
           triggerAt: needsClarification ? null : cTemporal.triggerAt,
           recurrence: cTemporal.recurrence,
+          isRelativeTimer: cTemporal.isRelativeTimer,
           locationEvent: null,
           placeLabel: null,
           needsClarification,
@@ -632,6 +842,7 @@ export class LocalNluExtractor implements ExtractionProvider {
             description: clauses.length > 1 ? clause : rawText,
             priority: inferPriority(clause),
             dueDate: cTemporal.dueDate,
+            recurrence: cTemporal.recurrence,
             estimatedMinutes: estimateDurationMinutes(actionTitle),
             personName: cPerson,
             projectName: cProject,
@@ -639,7 +850,13 @@ export class LocalNluExtractor implements ExtractionProvider {
         }
         secondaryCategories.add('reminder');
         secondaryCategories.add('task');
-      } else if (!cIsCommitment && !cIsFact) {
+      } else if (
+        !cIsCommitment &&
+        !cIsFact &&
+        !/\b(?:add|put)\s+.+?\s+(?:to|on|onto|in|into)\s+(?:my|the|our)?\s*[a-z0-9\s-]+\s+list\b/i.test(
+          clause
+        )
+      ) {
         // Explicit follow-up intent inside an idea (e.g., "I should research the idea next weekend.")
         const hasFollowUpCue =
           /\b(i\s+need\s+to|i\s+want\s+to|i\s+should|i\s+have\s+to|i\s+must|todo:)\b/i.test(
@@ -652,6 +869,7 @@ export class LocalNluExtractor implements ExtractionProvider {
             description: clauses.length > 1 ? clause : rawText,
             priority: inferPriority(clause),
             dueDate: cDueDate,
+            recurrence: cTemporal.recurrence,
             estimatedMinutes: estimateDurationMinutes(actionTitle),
             personName: cPerson,
             projectName: cProject,
@@ -683,6 +901,8 @@ export class LocalNluExtractor implements ExtractionProvider {
     const title = this.buildTitle(primaryCategory, text, projects, people, tasks);
     const summary = this.buildSummary(primaryCategory, text, people, projects, temporal, location);
 
+    const listMutation = parseListMutation(text) ?? undefined;
+
     return validateExtractionResult({
       primaryCategory,
       secondaryCategories: Array.from(secondaryCategories),
@@ -695,6 +915,7 @@ export class LocalNluExtractor implements ExtractionProvider {
       reminders,
       commitments,
       clarifications,
+      ...(listMutation ? { listMutation } : {}),
       origin: this.origin,
     });
   }
