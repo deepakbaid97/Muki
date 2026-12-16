@@ -6,16 +6,22 @@ import { StyleSheet } from 'react-native';
  */
 export const onboardingStyles = StyleSheet.create({
   welcomeStage: {
+    flex: 1,
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 16,
+    paddingVertical: 8,
   },
   leftStage: {
+    flex: 1,
+    justifyContent: 'center',
     gap: 14,
+    paddingVertical: 6,
   },
   headlineCentered: {
-    fontSize: 29,
-    lineHeight: 36,
-    letterSpacing: -0.4,
+    fontSize: 30,
+    lineHeight: 37,
+    letterSpacing: -0.45,
     textAlign: 'center',
   },
   subtitleCentered: {
@@ -25,14 +31,14 @@ export const onboardingStyles = StyleSheet.create({
     paddingHorizontal: 8,
   },
   headlineLeft: {
-    fontSize: 28,
-    lineHeight: 35,
-    letterSpacing: -0.4,
-    marginTop: 8,
+    fontSize: 30,
+    lineHeight: 36,
+    letterSpacing: -0.45,
+    marginTop: 4,
   },
   subtitleLeft: {
     fontSize: 14.5,
-    lineHeight: 21,
+    lineHeight: 22,
     marginBottom: 4,
   },
   iconCircle: {
@@ -47,36 +53,36 @@ export const onboardingStyles = StyleSheet.create({
     lineHeight: 20,
   },
   rowDesc: {
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: 13.5,
+    lineHeight: 19,
     marginTop: 2,
   },
   cardHeaderInline: {
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
-    gap: 6,
+    gap: 7,
   },
   microBadge: {
-    paddingVertical: 2,
-    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    paddingHorizontal: 8,
     borderRadius: 999,
   },
   microBadgeText: {
-    fontSize: 10,
-    letterSpacing: 0.5,
+    fontSize: 10.5,
+    letterSpacing: 0.55,
   },
   tagChip: {
     paddingVertical: 4,
-    paddingHorizontal: 9,
+    paddingHorizontal: 10,
     borderRadius: 999,
   },
   tagChipText: {
     fontSize: 10.5,
-    letterSpacing: 0.4,
+    letterSpacing: 0.5,
   },
   bodyDesc: {
-    fontSize: 13,
-    lineHeight: 19,
+    fontSize: 13.5,
+    lineHeight: 19.5,
   },
 });

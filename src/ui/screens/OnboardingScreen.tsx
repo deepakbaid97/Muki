@@ -46,9 +46,14 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
   } = useMuki();
   const insets = useSafeAreaInsets();
 
+  const exitFade = useRef(new Animated.Value(1)).current;
+
   const controllerRef = useRef<OnboardingFlowController | null>(null);
   if (!controllerRef.current) {
     controllerRef.current = new OnboardingFlowController({
+      persistCompletionOnFirstCapture: async () => {
+        await service.updatePrivacySettings({ hasCompletedOnboarding: true });
+      },
       markCompleted: async () => {
         await service.updatePrivacySettings({ hasCompletedOnboarding: true });
         await refreshAll();
@@ -111,10 +116,10 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
   }, [animateStepChange, controller]);
 
   const handleBack = useCallback(() => {
-    const prevIdx = controller.getSnapshot().stepIndex;
+    const prev = controller.getSnapshot();
     const nextSnap = controller.back();
     setSnapshot(nextSnap);
-    if (nextSnap.stepIndex !== prevIdx) {
+    if (nextSnap.stepIndex !== prev.stepIndex || nextSnap.screen5Mode !== prev.screen5Mode) {
       animateStepChange(-1);
     }
   }, [animateStepChange, controller]);
@@ -130,6 +135,46 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
     [animateStepChange, controller]
   );
 
+  const handleEnterSamples = useCallback(() => {
+    if (Platform.OS !== 'web') {
+      Haptics.selectionAsync().catch(() => {});
+    }
+    setSnapshot(controller.enterSamplesMode());
+    animateStepChange(1);
+  }, [animateStepChange, controller]);
+
+  const handleExitSamplesAndSpeak = useCallback(() => {
+    setSnapshot(controller.exitSamplesMode());
+    animateStepChange(-1);
+    openCapture('voice');
+  }, [animateStepChange, controller, openCapture]);
+
+  const handleSelectSample = useCallback(
+    (index: number) => {
+      if (Platform.OS !== 'web') {
+        Haptics.selectionAsync().catch(() => {});
+      }
+      setSnapshot(controller.selectSampleIndex(index));
+    },
+    [controller]
+  );
+
+  const handleContinueByTyping = useCallback(() => {
+    const nextSnap = controller.goTo('first-thought');
+    setSnapshot(nextSnap);
+    animateStepChange(1);
+    openCapture('text');
+  }, [animateStepChange, controller, openCapture]);
+
+  const handleEditCapturedTitle = useCallback(
+    async (memoryId: string, nextTitle: string) => {
+      await service.editMemory(memoryId, { title: nextTitle });
+      await refreshAll();
+      showToast('Updated your first memory');
+    },
+    [service, refreshAll, showToast]
+  );
+
   const handleComplete = useCallback(
     async (reason: OnboardingExitReason) => {
       if (Platform.OS !== 'web') {
@@ -137,20 +182,32 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
       }
       setSnapshot({ ...controller.getSnapshot(), completing: true });
       try {
+        if (reason === 'completed-capture') {
+          await new Promise<void>((resolve) => {
+            Animated.timing(exitFade, {
+              toValue: 0,
+              duration: 220,
+              easing: Easing.out(Easing.cubic),
+              useNativeDriver: true,
+            }).start(() => resolve());
+          });
+        }
         await controller.complete(reason);
       } catch {
+        exitFade.setValue(1);
         setSnapshot(controller.getSnapshot());
         showToast('Could not finish setup. Please try again.');
       }
     },
-    [controller, showToast]
+    [controller, exitFade, showToast]
   );
 
-  // Android hardware back walks backwards through onboarding steps
+  // Android hardware back walks backwards through onboarding steps & Screen 5 sub-states
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (controller.getSnapshot().canGoBack) {
+      const snap = controller.getSnapshot();
+      if (snap.screen5Mode === 'samples' || snap.canGoBack) {
         handleBack();
         return true;
       }
@@ -164,14 +221,14 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(orbPulse, {
-          toValue: 1.045,
-          duration: 1600,
+          toValue: 1.04,
+          duration: 1700,
           easing: Easing.inOut(Easing.sin),
           useNativeDriver: true,
         }),
         Animated.timing(orbPulse, {
-          toValue: 0.97,
-          duration: 1600,
+          toValue: 0.975,
+          duration: 1700,
           easing: Easing.inOut(Easing.sin),
           useNativeDriver: true,
         }),
@@ -181,7 +238,8 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
     return () => loop.stop();
   }, [orbPulse]);
 
-  // Live first-thought extraction preview detection on Screen 5
+  // Live first-thought extraction preview detection on Screen 5.
+  // The first successful capture marks onboarding completion immediately.
   useEffect(() => {
     const baseline = baselineMemoryIdsRef.current;
     if (!baseline) return;
@@ -193,7 +251,20 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
       reminders,
       commitments,
     });
-    setSnapshot(controller.setFirstCapturePreview(preview));
+    const nextSnap = controller.setFirstCapturePreview(preview);
+    setSnapshot(nextSnap);
+
+    if (
+      preview.processingStatus === 'processed' &&
+      !nextSnap.firstCaptureCompletionPersisted
+    ) {
+      controller
+        .markFirstCaptureCompleted()
+        .then(() => {
+          setSnapshot(controller.getSnapshot());
+        })
+        .catch(() => {});
+    }
   }, [memories, tasks, reminders, commitments, controller]);
 
   const handleUpdateSettings = useCallback(
@@ -205,16 +276,17 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
   );
 
   const ringColor = theme.isDark
-    ? 'rgba(139, 184, 199, 0.14)'
-    : 'rgba(35, 76, 90, 0.08)';
+    ? 'rgba(139, 184, 199, 0.16)'
+    : 'rgba(35, 76, 90, 0.11)';
 
   return (
-    <View
+    <Animated.View
       style={[
         styles.root,
         {
           backgroundColor: theme.colors.bg,
           paddingBottom: Math.max(insets.bottom, 16),
+          opacity: exitFade,
         },
       ]}
     >
@@ -243,10 +315,6 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
                 theme={theme}
                 ringColor={ringColor}
                 orbPulse={orbPulse}
-                themePreference={privacySettings.themePreference}
-                onSelectTheme={(themePreference) => {
-                  handleUpdateSettings({ themePreference }).catch(() => {});
-                }}
               />
             )}
 
@@ -257,6 +325,7 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
                 theme={theme}
                 overlayState={overlayState}
                 refreshOverlayState={refreshOverlayState}
+                onContinueByTyping={handleContinueByTyping}
                 showToast={showToast}
               />
             )}
@@ -278,8 +347,12 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
                 theme={theme}
                 ringColor={ringColor}
                 orbPulse={orbPulse}
+                mode={snapshot.screen5Mode}
+                selectedSampleIndex={snapshot.selectedSampleIndex}
                 preview={snapshot.firstCapturePreview}
                 onOpenCapture={openCapture}
+                onSelectSample={handleSelectSample}
+                onEditCapturedTitle={handleEditCapturedTitle}
               />
             )}
           </Animated.View>
@@ -291,10 +364,13 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
           onNext={handleNext}
           onBack={handleBack}
           onComplete={handleComplete}
+          onOpenVoiceCapture={() => openCapture('voice')}
           onOpenTextCapture={() => openCapture('text')}
+          onEnterSamples={handleEnterSamples}
+          onExitSamplesAndSpeak={handleExitSamplesAndSpeak}
         />
       </View>
-    </View>
+    </Animated.View>
   );
 }
 
@@ -311,8 +387,8 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     flexGrow: 1,
-    paddingTop: 8,
-    paddingBottom: 20,
+    paddingTop: 4,
+    paddingBottom: 16,
   },
   stepWrap: {
     flex: 1,

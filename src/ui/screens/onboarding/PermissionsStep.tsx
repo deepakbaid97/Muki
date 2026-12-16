@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AppState, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { AppState, Linking, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Notifications from 'expo-notifications';
 import {
@@ -16,33 +16,56 @@ import { ensureNotificationPermissionAsync } from '../../../adapters/native/runt
 import { CARD_SHADOW, MukiTheme } from '../../theme/tokens';
 import { onboardingStyles as shared } from './onboardingStyles';
 
+type PermissionCheckState = 'undetermined' | 'granted' | 'denied';
+
 interface PermissionsStepProps {
   readonly theme: MukiTheme;
   readonly overlayState: FloatingOverlayState;
   readonly refreshOverlayState: () => Promise<FloatingOverlayState>;
+  readonly onContinueByTyping: () => void;
   readonly showToast: (msg: string) => void;
 }
 
+/**
+ * Screen 3 — Capture anywhere.
+ * Explains microphone, reminders, and the optional Android Floating Voice Badge
+ * WITHOUT prematurely prompting for OS permissions on mount.
+ * - Microphone permission is deferred until the user first records (or shows a
+ *   calm inline recovery path if previously denied in system settings).
+ * - Notification permission is deferred until the user creates a reminder.
+ * - Floating Voice Badge is strictly optional and toggleable here or later in Settings.
+ */
 export function PermissionsStep({
   theme,
   overlayState,
   refreshOverlayState,
+  onContinueByTyping,
   showToast,
 }: PermissionsStepProps) {
-  const [micGranted, setMicGranted] = useState(false);
+  const [micStatus, setMicStatus] = useState<PermissionCheckState>('undetermined');
   const [notifGranted, setNotifGranted] = useState(false);
   const [overlayBusy, setOverlayBusy] = useState(false);
   const pendingOverlayAutoStartRef = useRef(false);
 
   useEffect(() => {
     let mounted = true;
-    (async () => {
+
+    const inspectPassivePermissions = async () => {
       try {
         const mic = await getRecordingPermissionsAsync();
-        if (mounted) setMicGranted(Boolean(mic.granted));
+        if (mounted) {
+          if (mic.granted) {
+            setMicStatus('granted');
+          } else if (mic.status === 'denied' && mic.canAskAgain === false) {
+            setMicStatus('denied');
+          } else {
+            setMicStatus('undetermined');
+          }
+        }
       } catch {
         // Ignore on unsupported runtimes
       }
+
       if (Platform.OS !== 'web') {
         try {
           const notif = await Notifications.getPermissionsAsync();
@@ -51,19 +74,19 @@ export function PermissionsStep({
           // Ignore
         }
       }
+
       if (Platform.OS === 'android') {
         await refreshOverlayState().catch(() => {});
       }
-    })();
+    };
 
-    if (Platform.OS !== 'android') {
-      return () => {
-        mounted = false;
-      };
-    }
+    inspectPassivePermissions();
 
     const appSub = AppState.addEventListener('change', async (nextState) => {
       if (nextState !== 'active') return;
+      await inspectPassivePermissions();
+      if (Platform.OS !== 'android') return;
+
       const fresh = await refreshOverlayState();
       if (
         pendingOverlayAutoStartRef.current &&
@@ -86,33 +109,12 @@ export function PermissionsStep({
     };
   }, [refreshOverlayState, showToast]);
 
-  const handleRequestMic = async () => {
+  const handleOpenSettings = async () => {
     try {
-      const res = await requestRecordingPermissionsAsync();
-      setMicGranted(Boolean(res.granted));
-      if (Platform.OS === 'android') {
-        await refreshOverlayState().catch(() => {});
-      }
-      showToast(
-        res.granted
-          ? 'Microphone ready · only listens when you tap'
-          : 'You can enable microphone anytime in Settings'
-      );
+      await Linking.openSettings();
     } catch {
-      showToast('Microphone permission is unavailable on this device');
+      showToast('Open your device Settings to manage Muki permissions');
     }
-  };
-
-  const handleRequestNotifications = async () => {
-    const granted = await ensureNotificationPermissionAsync();
-    setNotifGranted(granted);
-    showToast(
-      granted
-        ? 'Reminders & alerts enabled'
-        : Platform.OS === 'web'
-          ? 'Notifications are available in the mobile app'
-          : 'You can enable notifications anytime in Settings'
-    );
   };
 
   const handleToggleFloatingOverlay = async (enable: boolean) => {
@@ -129,15 +131,15 @@ export function PermissionsStep({
 
       const fresh = await refreshOverlayState();
       if (!fresh.supported) {
-        showToast('Floating Voice Badge requires the standalone Android app');
+        showToast('Floating Voice Badge is available in the standalone Android app');
         return;
       }
 
       if (!fresh.hasMicrophonePermission) {
         const micPerm = await requestRecordingPermissionsAsync();
-        setMicGranted(Boolean(micPerm.granted));
+        setMicStatus(micPerm.granted ? 'granted' : 'denied');
         if (!micPerm.granted) {
-          showToast('Microphone permission is required for the badge');
+          showToast('Microphone access is needed for the floating badge — typing still works');
           await refreshOverlayState();
           return;
         }
@@ -168,128 +170,172 @@ export function PermissionsStep({
 
   const c = theme.colors;
   const f = theme.fonts;
+  const micDenied = micStatus === 'denied';
+  const overlaySupportedAndroid = Platform.OS === 'android' && overlayState.supported;
+  const overlayRunning = overlaySupportedAndroid && overlayState.running;
 
   return (
     <View style={shared.leftStage}>
-      <Text style={[shared.headlineLeft, { color: c.textPrimary, fontFamily: f.serifMedium }]}>
-        Capture the moment it arrives.
-      </Text>
-      <Text style={[shared.subtitleLeft, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-        Grant only what you need — you can change this anytime.
-      </Text>
+      <View style={styles.headerBlock}>
+        <Text style={[shared.headlineLeft, { color: c.textPrimary, fontFamily: f.serifMedium }]}>
+          Capture the moment{'\n'}it arrives.
+        </Text>
+        <Text style={[shared.subtitleLeft, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+          Grant only what you need — you can change anything anytime.
+        </Text>
+      </View>
 
-      {/* Card 1: Microphone */}
+      {/* Card 1: Microphone — CORE (Just-in-time or calm denied recovery) */}
       <View
         style={[
           styles.permCard,
           CARD_SHADOW,
-          { backgroundColor: c.surface, borderColor: c.border },
+          {
+            backgroundColor: c.surface,
+            borderColor: micDenied
+              ? theme.isDark
+                ? c.terracotta
+                : '#E8D5CC'
+              : c.border,
+          },
         ]}
       >
-        <View style={[shared.iconCircle, { backgroundColor: c.accentSoft }]}>
-          <Ionicons name="mic-outline" size={19} color={c.accent} />
-        </View>
-        <View style={{ flex: 1, gap: 4 }}>
-          <View style={shared.cardHeaderInline}>
-            <Text style={[shared.rowTitle, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
-              Microphone
-            </Text>
-            <View style={[shared.microBadge, { backgroundColor: c.surfaceElevated }]}>
-              <Text
-                style={[shared.microBadgeText, { color: c.textSecondary, fontFamily: f.sansBold }]}
-              >
-                CORE
-              </Text>
-            </View>
-          </View>
-          <Text style={[shared.bodyDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-            Tap the orb to speak, or long-press to type. Never listens in the background.
-          </Text>
-        </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={micGranted ? 'Microphone allowed' : 'Allow microphone'}
-          onPress={handleRequestMic}
-          style={[
-            styles.allowPill,
-            { backgroundColor: micGranted ? c.successSoft : c.accentSoft },
-          ]}
-        >
-          <Text
+        <View style={styles.cardRow}>
+          <View
             style={[
-              styles.allowPillText,
-              { color: micGranted ? c.success : c.accent, fontFamily: f.sansSemiBold },
+              shared.iconCircle,
+              { backgroundColor: micDenied ? c.terracottaSoft : c.accentSoft },
             ]}
           >
-            {micGranted ? 'Allowed ✓' : 'Allow'}
-          </Text>
-        </Pressable>
-      </View>
-
-      {/* Card 2: Reminders & Alerts */}
-      <View
-        style={[
-          styles.permCard,
-          CARD_SHADOW,
-          { backgroundColor: c.surface, borderColor: c.border },
-        ]}
-      >
-        <View style={[shared.iconCircle, { backgroundColor: c.successSoft }]}>
-          <Ionicons name="notifications-outline" size={19} color={c.success} />
-        </View>
-        <View style={{ flex: 1, gap: 4 }}>
-          <View style={shared.cardHeaderInline}>
-            <Text style={[shared.rowTitle, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
-              Reminders & Alerts
-            </Text>
-            <View style={[shared.microBadge, { backgroundColor: c.surfaceElevated }]}>
-              <Text
-                style={[shared.microBadgeText, { color: c.textSecondary, fontFamily: f.sansBold }]}
-              >
-                OPTIONAL
-              </Text>
-            </View>
+            <Ionicons
+              name={micDenied ? 'mic-off-outline' : 'mic-outline'}
+              size={20}
+              color={micDenied ? c.terracotta : c.accent}
+            />
           </View>
-          <Text style={[shared.bodyDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-            Gentle notifications for time reminders and active recordings.
-          </Text>
-        </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={notifGranted ? 'Notifications allowed' : 'Allow notifications'}
-          onPress={handleRequestNotifications}
-          style={[
-            styles.allowPill,
-            { backgroundColor: notifGranted ? c.successSoft : c.surfaceElevated },
-          ]}
-        >
-          <Text
-            style={[
-              styles.allowPillText,
-              { color: notifGranted ? c.success : c.textPrimary, fontFamily: f.sansSemiBold },
-            ]}
-          >
-            {notifGranted ? 'Allowed ✓' : 'Allow'}
-          </Text>
-        </Pressable>
-      </View>
-
-      {/* Card 3: Floating Voice Badge (Android only when supported) */}
-      {Platform.OS === 'android' && overlayState.supported && (
-        <View
-          style={[
-            styles.permCard,
-            CARD_SHADOW,
-            { backgroundColor: c.surface, borderColor: c.border },
-          ]}
-        >
-          <View style={[shared.iconCircle, { backgroundColor: c.terracottaSoft }]}>
-            <Ionicons name="layers-outline" size={19} color={c.terracotta} />
-          </View>
-          <View style={{ flex: 1, gap: 4 }}>
+          <View style={styles.cardBody}>
             <View style={shared.cardHeaderInline}>
               <Text style={[shared.rowTitle, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
-                Floating Voice Badge
+                Microphone
+              </Text>
+              <View
+                style={[
+                  shared.microBadge,
+                  { backgroundColor: micDenied ? c.terracottaSoft : c.accentSoft },
+                ]}
+              >
+                <Text
+                  style={[
+                    shared.microBadgeText,
+                    {
+                      color: micDenied ? c.terracotta : c.accent,
+                      fontFamily: f.sansBold,
+                    },
+                  ]}
+                >
+                  {micDenied ? 'NOT ALLOWED' : 'CORE'}
+                </Text>
+              </View>
+            </View>
+
+            {micDenied ? (
+              <>
+                <Text
+                  style={[shared.bodyDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}
+                >
+                  No worries — typing works right away. Enable microphone access in Settings
+                  whenever you’d like to speak.
+                </Text>
+                <View style={styles.recoveryActions}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Open device settings"
+                    onPress={handleOpenSettings}
+                    style={[styles.inlineActionPill, { backgroundColor: c.accentSoft }]}
+                  >
+                    <Text
+                      style={[
+                        styles.inlineActionText,
+                        { color: c.accent, fontFamily: f.sansSemiBold },
+                      ]}
+                    >
+                      Open Settings
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Continue by typing"
+                    onPress={onContinueByTyping}
+                    style={[styles.inlineActionPill, { backgroundColor: c.surfaceElevated }]}
+                  >
+                    <Text
+                      style={[
+                        styles.inlineActionText,
+                        { color: c.textSecondary, fontFamily: f.sansMedium },
+                      ]}
+                    >
+                      Continue by typing
+                    </Text>
+                  </Pressable>
+                </View>
+              </>
+            ) : (
+              <>
+                <Text
+                  style={[shared.bodyDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}
+                >
+                  Tap to speak or keep long-press to type. Never listens in the background.
+                </Text>
+                <View
+                  style={[
+                    styles.metaPill,
+                    {
+                      backgroundColor:
+                        micStatus === 'granted' ? c.successSoft : c.surfaceElevated,
+                    },
+                  ]}
+                >
+                  <Ionicons
+                    name={micStatus === 'granted' ? 'checkmark-circle-outline' : 'time-outline'}
+                    size={14}
+                    color={micStatus === 'granted' ? c.success : c.accent}
+                  />
+                  <Text
+                    style={[
+                      styles.metaPillText,
+                      {
+                        color: micStatus === 'granted' ? c.success : c.textSecondary,
+                        fontFamily: f.sansMedium,
+                      },
+                    ]}
+                  >
+                    {micStatus === 'granted'
+                      ? 'Ready to record'
+                      : 'Asked when you first record'}
+                  </Text>
+                </View>
+              </>
+            )}
+          </View>
+        </View>
+      </View>
+
+      {/* Card 2: Reminders & Alerts — OPTIONAL (Deferred until first reminder) */}
+      <View
+        style={[
+          styles.permCard,
+          CARD_SHADOW,
+          { backgroundColor: c.surface, borderColor: c.border },
+        ]}
+      >
+        <View style={styles.cardRow}>
+          <View style={[shared.iconCircle, { backgroundColor: c.successSoft }]}>
+            <Ionicons name="notifications-outline" size={20} color={c.success} />
+          </View>
+          <View style={styles.cardBody}>
+            <View style={shared.cardHeaderInline}>
+              <Text style={[shared.rowTitle, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
+                Reminders &amp; Alerts
               </Text>
               <View style={[shared.microBadge, { backgroundColor: c.surfaceElevated }]}>
                 <Text
@@ -298,52 +344,202 @@ export function PermissionsStep({
                     { color: c.textSecondary, fontFamily: f.sansBold },
                   ]}
                 >
-                  ANDROID
+                  OPTIONAL
                 </Text>
               </View>
             </View>
             <Text style={[shared.bodyDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-              Floats over any app — tap once to record, tap again to save. Also works as a Quick
-              Settings tile.
+              Get notifications when your reminders and tasks are due.
+            </Text>
+            <View
+              style={[
+                styles.metaPill,
+                { backgroundColor: notifGranted ? c.successSoft : c.surfaceElevated },
+              ]}
+            >
+              <Ionicons
+                name={notifGranted ? 'checkmark-circle-outline' : 'time-outline'}
+                size={14}
+                color={c.success}
+              />
+              <Text
+                style={[
+                  styles.metaPillText,
+                  {
+                    color: notifGranted ? c.success : c.textSecondary,
+                    fontFamily: f.sansMedium,
+                  },
+                ]}
+              >
+                {notifGranted ? 'Alerts enabled' : 'Asked when you set a reminder'}
+              </Text>
+            </View>
+          </View>
+        </View>
+      </View>
+
+      {/* Card 3: Floating Voice Badge — ANDROID (Strictly optional) */}
+      <View
+        style={[
+          styles.permCard,
+          CARD_SHADOW,
+          {
+            backgroundColor: c.surface,
+            borderColor: overlayRunning ? c.accent : c.border,
+          },
+        ]}
+      >
+        <View style={styles.cardRow}>
+          <View
+            style={[
+              shared.iconCircle,
+              { backgroundColor: overlayRunning ? c.accentSoft : c.terracottaSoft },
+            ]}
+          >
+            <Ionicons
+              name="layers-outline"
+              size={20}
+              color={overlayRunning ? c.accent : c.terracotta}
+            />
+          </View>
+          <View style={styles.cardBody}>
+            <View style={shared.cardHeaderInline}>
+              <Text style={[shared.rowTitle, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
+                Floating Voice Badge
+              </Text>
+              <View
+                style={[
+                  shared.microBadge,
+                  { backgroundColor: overlayRunning ? c.successSoft : c.terracottaSoft },
+                ]}
+              >
+                <Text
+                  style={[
+                    shared.microBadgeText,
+                    {
+                      color: overlayRunning ? c.success : c.terracotta,
+                      fontFamily: f.sansBold,
+                    },
+                  ]}
+                >
+                  {overlayRunning ? 'ON' : 'ANDROID'}
+                </Text>
+              </View>
+            </View>
+            <Text style={[shared.bodyDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+              Record from anywhere using a floating shortcut. Also accessible through Quick
+              Settings.
+            </Text>
+            {!overlayRunning && (
+              <Text
+                style={[styles.optionalNote, { color: c.textMuted, fontFamily: f.sansRegular }]}
+              >
+                {overlaySupportedAndroid
+                  ? 'Optional — enable now or anytime in Settings.'
+                  : 'Optional on Android — enable anytime in Settings.'}
+              </Text>
+            )}
+          </View>
+          {overlaySupportedAndroid && (
+            <Switch
+              value={overlayRunning}
+              disabled={overlayBusy}
+              onValueChange={handleToggleFloatingOverlay}
+              trackColor={{ false: c.borderStrong, true: c.accent }}
+              accessibilityLabel="Enable Floating Voice Badge"
+            />
+          )}
+        </View>
+
+        {overlayRunning && (
+          <View
+            style={[
+              styles.overlayActiveBar,
+              { borderTopColor: c.border },
+            ]}
+          >
+            <Ionicons name="checkmark-circle-outline" size={15} color={c.success} />
+            <Text style={[styles.overlayActiveText, { color: c.success, fontFamily: f.sansMedium }]}>
+              Overlay active · Turn off anytime in Settings
             </Text>
           </View>
-          <Switch
-            value={overlayState.running}
-            disabled={overlayBusy}
-            onValueChange={handleToggleFloatingOverlay}
-            trackColor={{ false: c.borderStrong, true: c.accent }}
-          />
-        </View>
-      )}
+        )}
+      </View>
 
       <Text style={[styles.helperFootnote, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-        All permissions are optional — typing always works.
+        {micDenied
+          ? 'You can adjust any permission later in Settings.'
+          : 'No permissions requested now — typing always works.'}
       </Text>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  headerBlock: {
+    gap: 6,
+    marginBottom: 4,
+  },
   permCard: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 12,
     borderRadius: 20,
     borderWidth: 1,
-    padding: 16,
+    padding: 17,
+    gap: 10,
   },
-  allowPill: {
-    paddingVertical: 8,
-    paddingHorizontal: 14,
+  cardRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 13,
+  },
+  cardBody: {
+    flex: 1,
+    gap: 5,
+  },
+  metaPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    paddingVertical: 5,
+    paddingHorizontal: 10,
     borderRadius: 999,
-    alignSelf: 'center',
+    marginTop: 4,
   },
-  allowPillText: {
-    fontSize: 13,
+  metaPillText: {
+    fontSize: 11.5,
+  },
+  recoveryActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 6,
+  },
+  inlineActionPill: {
+    paddingVertical: 7,
+    paddingHorizontal: 13,
+    borderRadius: 999,
+  },
+  inlineActionText: {
+    fontSize: 12,
+  },
+  optionalNote: {
+    fontSize: 11.5,
+    lineHeight: 16,
+    marginTop: 3,
+  },
+  overlayActiveBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  overlayActiveText: {
+    fontSize: 12,
   },
   helperFootnote: {
     fontSize: 12.5,
     textAlign: 'center',
-    marginTop: 8,
+    marginTop: 4,
   },
 });

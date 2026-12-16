@@ -1,83 +1,97 @@
 import React from 'react';
-import { Animated, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { PrivacySettings } from '../../../core/domain/types';
 import { CARD_SHADOW, MukiTheme } from '../../theme/tokens';
 import { onboardingStyles as shared } from './onboardingStyles';
-
-const LIGHT_LOGO = require('../../../../assets/logo-transparent.png');
-const DARK_LOGO = require('../../../../assets/logo-transparent-dark.png');
 
 interface WelcomeStepProps {
   readonly theme: MukiTheme;
   readonly ringColor: string;
   readonly orbPulse: Animated.Value;
-  readonly themePreference: PrivacySettings['themePreference'];
-  readonly onSelectTheme: (pref: PrivacySettings['themePreference']) => void;
 }
 
-export function WelcomeStep({
-  theme,
-  ringColor,
-  orbPulse,
-  themePreference,
-  onSelectTheme,
-}: WelcomeStepProps) {
+export function WelcomeStep({ theme, ringColor, orbPulse }: WelcomeStepProps) {
   const c = theme.colors;
   const f = theme.fonts;
 
-  const trustRows = [
+  const benefits = [
     {
       icon: 'shield-checkmark-outline' as const,
       bg: c.successSoft,
       tint: c.success,
-      title: '100% on-device',
-      desc: 'Audio & notes never leave your phone',
+      title: 'On-device first',
+      desc: 'Your thoughts stay on your device.',
     },
     {
       icon: 'lock-closed-outline' as const,
       bg: c.accentSoft,
       tint: c.accent,
       title: 'No account needed',
-      desc: 'Private local vault from tap one',
+      desc: 'Start using Muki immediately.',
     },
     {
       icon: 'mic-off-outline' as const,
       bg: c.terracottaSoft,
       tint: c.terracotta,
-      title: 'Zero passive listening',
-      desc: 'Mic turns on only when you tap',
+      title: 'No passive listening',
+      desc: 'Muki listens only when you choose.',
     },
   ];
 
   return (
     <View style={shared.welcomeStage}>
-      <View style={styles.emblemStage}>
+      {/* Concentric Warm Paper Ripple Rings & Calm Voice Orb */}
+      <View style={styles.emblemStage} accessible={false}>
         <Animated.View
           style={[
             styles.rippleLg,
-            { borderColor: ringColor, transform: [{ scale: orbPulse }] },
+            {
+              borderColor: ringColor,
+              backgroundColor: theme.isDark
+                ? 'rgba(123, 168, 184, 0.04)'
+                : 'rgba(239, 236, 229, 0.45)',
+              transform: [{ scale: orbPulse }],
+            },
           ]}
         />
         <Animated.View
           style={[
             styles.rippleMd,
-            { borderColor: ringColor, transform: [{ scale: orbPulse }] },
+            {
+              borderColor: ringColor,
+              backgroundColor: theme.isDark
+                ? 'rgba(123, 168, 184, 0.06)'
+                : 'rgba(239, 236, 229, 0.65)',
+              transform: [{ scale: orbPulse }],
+            },
           ]}
         />
         <View
           style={[
-            styles.logoCircle,
-            { backgroundColor: c.surface, borderColor: c.border },
+            styles.rippleInner,
             CARD_SHADOW,
+            { backgroundColor: c.surface, borderColor: c.border },
           ]}
+        />
+        <View
+          accessibilityLabel="Muki voice emblem"
+          style={[styles.voiceOrb, { backgroundColor: c.accent }]}
         >
-          <Image
-            source={theme.isDark ? DARK_LOGO : LIGHT_LOGO}
-            style={styles.logoImg}
-            resizeMode="contain"
-            accessibilityLabel="Muki logo"
-          />
+          <View style={styles.waveBars}>
+            <View style={[styles.waveBar, { height: 10, backgroundColor: c.accentText }]} />
+            <View style={[styles.waveBar, { height: 22, backgroundColor: c.accentText }]} />
+            <View style={[styles.waveBar, { height: 15, backgroundColor: c.accentText }]} />
+            <View style={[styles.waveBar, { height: 26, backgroundColor: c.accentText }]} />
+            <View style={[styles.waveBar, { height: 12, backgroundColor: c.accentText }]} />
+          </View>
+          <View
+            style={[
+              styles.accentBadgeDot,
+              { backgroundColor: c.terracotta, borderColor: c.surface },
+            ]}
+          >
+            <View style={[styles.accentInnerDot, { backgroundColor: c.surface }]} />
+          </View>
         </View>
       </View>
 
@@ -96,22 +110,22 @@ export function WelcomeStep({
           { color: c.textSecondary, fontFamily: f.sansRegular },
         ]}
       >
-        Muki turns quick voice notes into tasks, reminders, and searchable memory — quietly on your
-        phone.
+        Muki turns your voice into tasks, reminders, ideas and searchable memories — quietly on
+        your phone.
       </Text>
 
       <View
         style={[
-          styles.trustCard,
+          styles.benefitsCard,
           CARD_SHADOW,
           { backgroundColor: c.surface, borderColor: c.border },
         ]}
       >
-        {trustRows.map((row, index) => (
+        {benefits.map((row, index) => (
           <View
             key={row.title}
             style={[
-              styles.trustRow,
+              styles.benefitRow,
               index > 0 && {
                 borderTopWidth: StyleSheet.hairlineWidth,
                 borderTopColor: c.border,
@@ -119,7 +133,7 @@ export function WelcomeStep({
             ]}
           >
             <View style={[shared.iconCircle, { backgroundColor: row.bg }]}>
-              <Ionicons name={row.icon} size={18} color={row.tint} />
+              <Ionicons name={row.icon} size={19} color={row.tint} />
             </View>
             <View style={{ flex: 1 }}>
               <Text
@@ -136,108 +150,88 @@ export function WelcomeStep({
           </View>
         ))}
       </View>
-
-      {/* Live Theme Preview Switcher */}
-      <View style={[styles.themeTrack, { backgroundColor: c.surfaceElevated }]}>
-        {(['system', 'light', 'dark'] as const).map((pref) => {
-          const active = themePreference === pref;
-          const label = pref === 'system' ? 'System' : pref === 'light' ? 'Light' : 'Dark';
-          return (
-            <Pressable
-              key={pref}
-              accessibilityRole="button"
-              accessibilityState={{ selected: active }}
-              onPress={() => onSelectTheme(pref)}
-              style={[
-                styles.themeOption,
-                active && [styles.themeOptionActive, { backgroundColor: c.surface }, CARD_SHADOW],
-              ]}
-            >
-              <Text
-                style={[
-                  styles.themeOptionText,
-                  {
-                    color: active ? c.textPrimary : c.textSecondary,
-                    fontFamily: active ? f.sansSemiBold : f.sansMedium,
-                  },
-                ]}
-              >
-                {label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   emblemStage: {
-    width: 172,
-    height: 172,
+    width: 156,
+    height: 156,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 6,
-    marginBottom: 4,
+    marginBottom: 8,
   },
   rippleLg: {
     position: 'absolute',
-    width: 168,
-    height: 168,
-    borderRadius: 84,
-    borderWidth: 1.25,
+    width: 152,
+    height: 152,
+    borderRadius: 76,
+    borderWidth: 1,
   },
   rippleMd: {
     position: 'absolute',
-    width: 134,
-    height: 134,
-    borderRadius: 67,
-    borderWidth: 1.25,
-  },
-  logoCircle: {
-    width: 96,
-    height: 96,
-    borderRadius: 48,
+    width: 120,
+    height: 120,
+    borderRadius: 60,
     borderWidth: 1,
+  },
+  rippleInner: {
+    position: 'absolute',
+    width: 90,
+    height: 90,
+    borderRadius: 45,
+    borderWidth: 1,
+  },
+  voiceOrb: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#234C5A',
+    shadowOpacity: 0.2,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 5,
+  },
+  waveBars: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3.5,
+  },
+  waveBar: {
+    width: 2.8,
+    borderRadius: 999,
+  },
+  accentBadgeDot: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 21,
+    height: 21,
+    borderRadius: 10.5,
+    borderWidth: 2.5,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  logoImg: {
-    width: 66,
-    height: 66,
+  accentInnerDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
-  trustCard: {
+  benefitsCard: {
     width: '100%',
     borderRadius: 22,
     borderWidth: 1,
     paddingHorizontal: 18,
     paddingVertical: 6,
-    marginTop: 6,
+    marginTop: 8,
   },
-  trustRow: {
+  benefitRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 14,
-    paddingVertical: 14,
-  },
-  themeTrack: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderRadius: 999,
-    padding: 4,
-    gap: 2,
-    marginTop: 10,
-  },
-  themeOption: {
-    paddingVertical: 7,
-    paddingHorizontal: 16,
-    borderRadius: 999,
-  },
-  themeOptionActive: {
-    borderRadius: 999,
-  },
-  themeOptionText: {
-    fontSize: 13,
+    paddingVertical: 15,
   },
 });

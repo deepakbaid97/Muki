@@ -23,6 +23,14 @@ export function OnboardingTopBar({
 }: OnboardingTopBarProps) {
   const c = theme.colors;
   const f = theme.fonts;
+  const hideSkip =
+    snapshot.stepId === 'first-thought' &&
+    snapshot.firstCapturePreview !== null &&
+    snapshot.firstCapturePreview.processingStatus === 'processed';
+
+  const visitedDashColor = theme.isDark
+    ? 'rgba(123, 168, 184, 0.38)'
+    : 'rgba(35, 76, 90, 0.35)';
 
   return (
     <View style={styles.topBar}>
@@ -39,14 +47,14 @@ export function OnboardingTopBar({
               hitSlop={8}
               onPress={() => onGoToStep(idx)}
               style={[
-                styles.progressDot,
+                styles.progressDash,
                 {
-                  width: active ? 24 : 10,
+                  width: active ? 28 : 14,
                   backgroundColor: active
                     ? c.accent
                     : visited
-                      ? c.borderStrong
-                      : c.border,
+                      ? visitedDashColor
+                      : c.borderStrong,
                 },
               ]}
             />
@@ -54,18 +62,22 @@ export function OnboardingTopBar({
         })}
       </View>
 
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Skip onboarding"
-        disabled={snapshot.completing}
-        onPress={onSkip}
-        hitSlop={10}
-        style={({ pressed }) => [{ opacity: pressed ? 0.6 : 1 }]}
-      >
-        <Text style={[styles.skipText, { color: c.textSecondary, fontFamily: f.sansMedium }]}>
-          Skip
-        </Text>
-      </Pressable>
+      {hideSkip ? (
+        <View style={styles.skipPlaceholder} />
+      ) : (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Skip onboarding"
+          disabled={snapshot.completing}
+          onPress={onSkip}
+          hitSlop={10}
+          style={({ pressed }) => [{ opacity: pressed ? 0.6 : 1 }]}
+        >
+          <Text style={[styles.skipText, { color: c.textSecondary, fontFamily: f.sansMedium }]}>
+            Skip
+          </Text>
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -76,7 +88,10 @@ interface OnboardingFooterProps {
   readonly onNext: () => void;
   readonly onBack: () => void;
   readonly onComplete: (reason: OnboardingExitReason) => void;
+  readonly onOpenVoiceCapture: () => void;
   readonly onOpenTextCapture: () => void;
+  readonly onEnterSamples: () => void;
+  readonly onExitSamplesAndSpeak: () => void;
 }
 
 export function OnboardingFooter({
@@ -85,11 +100,17 @@ export function OnboardingFooter({
   onNext,
   onBack,
   onComplete,
+  onOpenVoiceCapture,
   onOpenTextCapture,
+  onEnterSamples,
+  onExitSamplesAndSpeak,
 }: OnboardingFooterProps) {
   const c = theme.colors;
   const f = theme.fonts;
-  const hasPreview = snapshot.firstCapturePreview !== null;
+  const hasReadyPreview =
+    snapshot.firstCapturePreview !== null &&
+    snapshot.firstCapturePreview.processingStatus === 'processed';
+  const hasAnyPreview = snapshot.firstCapturePreview !== null;
 
   return (
     <View style={styles.footer}>
@@ -119,10 +140,14 @@ export function OnboardingFooter({
             onPress={onBack}
             style={({ pressed }) => [
               styles.backCircleBtn,
-              { backgroundColor: c.surfaceElevated, opacity: pressed ? 0.8 : 1 },
+              {
+                backgroundColor: c.surfaceElevated,
+                borderColor: c.border,
+                opacity: pressed ? 0.8 : 1,
+              },
             ]}
           >
-            <Ionicons name="chevron-back" size={20} color={c.textPrimary} />
+            <Ionicons name="chevron-back" size={21} color={c.textPrimary} />
           </Pressable>
           <Pressable
             accessibilityRole="button"
@@ -144,62 +169,159 @@ export function OnboardingFooter({
 
       {snapshot.stepId === 'first-thought' && (
         <View style={styles.lastFooterStack}>
-          {hasPreview ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Enter Muki"
-              disabled={snapshot.completing}
-              onPress={() => onComplete('completed-capture')}
-              style={({ pressed }) => [
-                styles.primaryBtn,
-                { backgroundColor: c.accent, opacity: pressed ? 0.9 : 1 },
-              ]}
-            >
-              {snapshot.completing ? (
-                <ActivityIndicator size="small" color={c.accentText} />
-              ) : (
+          {hasAnyPreview ? (
+            <>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Open Muki"
+                disabled={snapshot.completing}
+                onPress={() => onComplete('completed-capture')}
+                style={({ pressed }) => [
+                  styles.primaryBtn,
+                  styles.primaryBtnRow,
+                  { backgroundColor: c.accent, opacity: pressed ? 0.9 : 1 },
+                ]}
+              >
+                {snapshot.completing ? (
+                  <ActivityIndicator size="small" color={c.accentText} />
+                ) : (
+                  <>
+                    <Text
+                      style={[
+                        styles.primaryBtnText,
+                        { color: c.accentText, fontFamily: f.sansSemiBold },
+                      ]}
+                    >
+                      {hasReadyPreview ? 'Open Muki' : 'Continue to Muki'}
+                    </Text>
+                    <Ionicons name="arrow-forward" size={18} color={c.accentText} />
+                  </>
+                )}
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Record another thought"
+                disabled={snapshot.completing}
+                onPress={onOpenVoiceCapture}
+                hitSlop={8}
+                style={({ pressed }) => [styles.centeredLinkBtn, { opacity: pressed ? 0.65 : 1 }]}
+              >
                 <Text
-                  style={[
-                    styles.primaryBtnText,
-                    { color: c.accentText, fontFamily: f.sansSemiBold },
+                  style={[styles.quietLink, { color: c.textSecondary, fontFamily: f.sansMedium }]}
+                >
+                  Record another thought
+                </Text>
+              </Pressable>
+            </>
+          ) : snapshot.screen5Mode === 'samples' ? (
+            <>
+              <View style={styles.footerRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Back to voice capture"
+                  disabled={snapshot.completing}
+                  onPress={onBack}
+                  style={({ pressed }) => [
+                    styles.backCircleBtn,
+                    {
+                      backgroundColor: c.surfaceElevated,
+                      borderColor: c.border,
+                      opacity: pressed ? 0.8 : 1,
+                    },
                   ]}
                 >
-                  Enter Muki
+                  <Ionicons name="chevron-back" size={21} color={c.textPrimary} />
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Start with sample thoughts"
+                  disabled={snapshot.completing}
+                  onPress={() => onComplete('completed-samples')}
+                  style={({ pressed }) => [
+                    styles.primaryBtn,
+                    { flex: 1, backgroundColor: c.accent, opacity: pressed ? 0.9 : 1 },
+                  ]}
+                >
+                  {snapshot.completing ? (
+                    <ActivityIndicator size="small" color={c.accentText} />
+                  ) : (
+                    <Text
+                      style={[
+                        styles.primaryBtnText,
+                        { color: c.accentText, fontFamily: f.sansSemiBold },
+                      ]}
+                    >
+                      Start with sample thoughts
+                    </Text>
+                  )}
+                </Pressable>
+              </View>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Or try speaking your own thought"
+                disabled={snapshot.completing}
+                onPress={onExitSamplesAndSpeak}
+                hitSlop={8}
+                style={({ pressed }) => [styles.centeredLinkBtn, { opacity: pressed ? 0.65 : 1 }]}
+              >
+                <Text style={[styles.quietLink, { color: c.accent, fontFamily: f.sansMedium }]}>
+                  Or try speaking your own thought
                 </Text>
-              )}
-            </Pressable>
+              </Pressable>
+            </>
           ) : (
             <>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Explore with sample thoughts"
                 disabled={snapshot.completing}
-                onPress={() => onComplete('completed-samples')}
+                onPress={onEnterSamples}
                 style={({ pressed }) => [
                   styles.secondaryPillBtn,
-                  { backgroundColor: c.surfaceElevated, opacity: pressed ? 0.85 : 1 },
+                  {
+                    backgroundColor: c.surfaceElevated,
+                    borderColor: c.border,
+                    opacity: pressed ? 0.85 : 1,
+                  },
                 ]}
               >
-                {snapshot.completing ? (
-                  <ActivityIndicator size="small" color={c.textPrimary} />
-                ) : (
-                  <Text
-                    style={[
-                      styles.secondaryPillText,
-                      { color: c.textPrimary, fontFamily: f.sansSemiBold },
-                    ]}
-                  >
-                    Explore with sample thoughts
-                  </Text>
-                )}
+                <Text
+                  style={[
+                    styles.secondaryPillText,
+                    { color: c.textPrimary, fontFamily: f.sansSemiBold },
+                  ]}
+                >
+                  Explore with sample thoughts
+                </Text>
               </Pressable>
 
-              <View style={styles.quietLinksRow}>
+              <View style={styles.utilityRow}>
                 <Pressable
                   accessibilityRole="button"
+                  accessibilityLabel="Back"
+                  disabled={snapshot.completing}
+                  onPress={onBack}
+                  style={({ pressed }) => [
+                    styles.backCircleCompact,
+                    {
+                      backgroundColor: c.surfaceElevated,
+                      borderColor: c.border,
+                      opacity: pressed ? 0.8 : 1,
+                    },
+                  ]}
+                >
+                  <Ionicons name="chevron-back" size={19} color={c.textPrimary} />
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Type a thought instead"
                   disabled={snapshot.completing}
                   onPress={onOpenTextCapture}
                   hitSlop={8}
+                  style={({ pressed }) => [{ opacity: pressed ? 0.65 : 1 }]}
                 >
                   <Text
                     style={[
@@ -208,22 +330,6 @@ export function OnboardingFooter({
                     ]}
                   >
                     Type a thought instead
-                  </Text>
-                </Pressable>
-                <Text style={[styles.quietDot, { color: c.textMuted }]}>·</Text>
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={snapshot.completing}
-                  onPress={() => onComplete('completed-blank')}
-                  hitSlop={8}
-                >
-                  <Text
-                    style={[
-                      styles.quietLink,
-                      { color: c.textSecondary, fontFamily: f.sansMedium },
-                    ]}
-                  >
-                    Start with a blank slate
                   </Text>
                 </Pressable>
               </View>
@@ -248,12 +354,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
   },
-  progressDot: {
-    height: 5,
+  progressDash: {
+    height: 4,
     borderRadius: 999,
   },
   skipText: {
     fontSize: 14,
+  },
+  skipPlaceholder: {
+    height: 20,
+    width: 32,
   },
   footer: {
     paddingTop: 10,
@@ -265,45 +375,60 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   backCircleBtn: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  backCircleCompact: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   primaryBtn: {
-    height: 52,
+    height: 54,
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 24,
   },
+  primaryBtnRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
   primaryBtnText: {
-    fontSize: 15.5,
+    fontSize: 16,
   },
   lastFooterStack: {
-    gap: 14,
+    gap: 12,
   },
   secondaryPillBtn: {
-    height: 50,
+    height: 52,
     borderRadius: 999,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 22,
   },
   secondaryPillText: {
-    fontSize: 14.5,
+    fontSize: 15,
   },
-  quietLinksRow: {
+  utilityRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 10,
+    justifyContent: 'space-between',
+    paddingTop: 2,
+  },
+  centeredLinkBtn: {
+    alignItems: 'center',
+    paddingVertical: 4,
   },
   quietLink: {
-    fontSize: 13,
-  },
-  quietDot: {
-    fontSize: 14,
+    fontSize: 13.5,
   },
 });

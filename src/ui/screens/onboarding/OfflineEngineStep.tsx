@@ -4,22 +4,18 @@ import { Ionicons } from '@expo/vector-icons';
 import { getDeviceCapabilities } from '../../../adapters/native/device-capabilities';
 import {
   downloadEmbeddingModel,
+  getEmbeddingModelSpec,
   isEmbeddingModelDownloaded,
   isEmbeddingNativeAvailable,
 } from '../../../adapters/native/on-device-embeddings';
 import {
   downloadWhisperModel,
+  getWhisperModelSpec,
   isWhisperModelDownloaded,
   isWhisperNativeAvailable,
 } from '../../../adapters/native/whisper-on-device';
 import { PrivacySettings } from '../../../core/domain/types';
 import { recommendLocalModels } from '../../../core/engines/model-recommender';
-import {
-  DEFAULT_AI_LABS_CONFIG,
-  downloadLabsModel,
-  isLabsModelDownloaded,
-  isOnDeviceLlmRuntimeAvailable,
-} from '../../../features/ai-labs';
 import { CARD_SHADOW, MukiTheme } from '../../theme/tokens';
 import { onboardingStyles as shared } from './onboardingStyles';
 
@@ -31,6 +27,18 @@ interface OfflineEngineStepProps {
   readonly showToast: (msg: string) => void;
 }
 
+const READY_NOW_ITEMS = [
+  'Built-in offline dictation (where supported)',
+  'Local memory storage',
+  'No account required',
+] as const;
+
+/**
+ * Screen 4 — Your offline engine.
+ * Communicates privacy-by-default clearly and honestly, without blanket
+ * offline guarantees or technical model jargon. Download sizes are read
+ * directly from the verified model registries.
+ */
 export function OfflineEngineStep({
   theme,
   privacySettings,
@@ -39,6 +47,8 @@ export function OfflineEngineStep({
   showToast,
 }: OfflineEngineStepProps) {
   const recommendation = useMemo(() => recommendLocalModels(getDeviceCapabilities()), []);
+  const whisperSpec = useMemo(() => getWhisperModelSpec('base'), []);
+  const embeddingSpec = useMemo(() => getEmbeddingModelSpec('bge-small-en'), []);
 
   const [whisperDownloading, setWhisperDownloading] = useState(false);
   const [whisperPct, setWhisperPct] = useState<number | null>(null);
@@ -46,10 +56,10 @@ export function OfflineEngineStep({
   const [embDownloading, setEmbDownloading] = useState(false);
   const [embPct, setEmbPct] = useState<number | null>(null);
   const [embNote, setEmbNote] = useState<string | null>(null);
-  const [llmDownloading, setLlmDownloading] = useState(false);
-  const [llmPct, setLlmPct] = useState<number | null>(null);
-  const [llmNote, setLlmNote] = useState<string | null>(null);
   const [, setModelTick] = useState(0);
+
+  const whisperSizeLabel = whisperSpec.sizeLabel ? `~${whisperSpec.sizeLabel}` : null;
+  const embeddingSizeLabel = embeddingSpec.sizeLabel ? `~${embeddingSpec.sizeLabel}` : null;
 
   const handleToggleWhisper = async (enable: boolean) => {
     if (!enable) {
@@ -65,23 +75,25 @@ export function OfflineEngineStep({
 
     if (isWhisperModelDownloaded('base')) {
       await onUpdateSettings({ voiceEngine: 'whisper-on-device', whisperModelId: 'base' });
-      setWhisperNote('Whisper Base ready offline');
+      setWhisperNote('On-device Whisper ready');
       return;
     }
 
     if (!recommendation.canDownloadWhisper) {
-      showToast('Not enough free storage right now for Whisper (~142 MB)');
+      showToast(
+        `Not enough free storage right now for On-device Whisper (${whisperSizeLabel ?? 'model'})`
+      );
       return;
     }
 
     if (whisperDownloading) return;
     setWhisperDownloading(true);
     setWhisperPct(0);
-    setWhisperNote('Downloading Whisper Base (~142 MB)…');
+    setWhisperNote(`Downloading On-device Whisper (${whisperSizeLabel ?? ''})…`);
     const res = await downloadWhisperModel('base', (pct) => {
       setWhisperPct(pct);
       if (pct !== null) {
-        setWhisperNote(`Downloading Whisper Base · ${pct}%`);
+        setWhisperNote(`Downloading On-device Whisper · ${pct}%`);
       }
     });
     setWhisperDownloading(false);
@@ -89,7 +101,7 @@ export function OfflineEngineStep({
     setModelTick((t) => t + 1);
     if (res.ok) {
       await onUpdateSettings({ voiceEngine: 'whisper-on-device', whisperModelId: 'base' });
-      setWhisperNote('Whisper Base downloaded & active');
+      setWhisperNote('On-device Whisper downloaded & active');
     } else {
       setWhisperNote(res.message);
     }
@@ -115,18 +127,20 @@ export function OfflineEngineStep({
     }
 
     if (!recommendation.canDownloadSemanticSearch) {
-      showToast('Not enough free storage right now for Smart Search (~67 MB)');
+      showToast(
+        `Not enough free storage right now for Smart Offline Search (${embeddingSizeLabel ?? 'model'})`
+      );
       return;
     }
 
     if (embDownloading) return;
     setEmbDownloading(true);
     setEmbPct(0);
-    setEmbNote('Downloading BGE Small (~67 MB)…');
+    setEmbNote(`Downloading Smart Offline Search (${embeddingSizeLabel ?? ''})…`);
     const res = await downloadEmbeddingModel('bge-small-en', (pct) => {
       setEmbPct(pct);
       if (pct !== null) {
-        setEmbNote(`Downloading Smart Search · ${pct}%`);
+        setEmbNote(`Downloading Smart Offline Search · ${pct}%`);
       }
     });
     setEmbDownloading(false);
@@ -141,111 +155,52 @@ export function OfflineEngineStep({
     }
   };
 
-  const handleToggleLocalLlm = async (enable: boolean) => {
-    const modelId = recommendation.recommendedLlmId;
-    if (!modelId) return;
-
-    const currentLabs = {
-      ...DEFAULT_AI_LABS_CONFIG,
-      ...(privacySettings.aiLabs ?? {}),
-    };
-
-    if (!enable) {
-      await onUpdateSettings({
-        aiLabs: { ...currentLabs, enabled: false, mode: 'off' },
-      });
-      setLlmNote(null);
-      return;
-    }
-
-    if (!isOnDeviceLlmRuntimeAvailable()) {
-      showToast('Local AI Understanding is available in the standalone mobile app');
-      return;
-    }
-
-    if (isLabsModelDownloaded(modelId)) {
-      await onUpdateSettings({
-        aiLabs: {
-          ...currentLabs,
-          enabled: true,
-          mode: 'on-device-llm',
-          onDeviceModelId: modelId,
-        },
-      });
-      setLlmNote(`${recommendation.llmLabel} ready offline`);
-      return;
-    }
-
-    if (llmDownloading) return;
-    setLlmDownloading(true);
-    setLlmPct(0);
-    setLlmNote(`Downloading ${recommendation.llmLabel} (${recommendation.llmSizeLabel})…`);
-    const res = await downloadLabsModel(modelId, undefined, (pct) => {
-      setLlmPct(pct);
-      if (pct !== null) {
-        setLlmNote(`Downloading ${recommendation.llmLabel} · ${pct}%`);
-      }
-    });
-    setLlmDownloading(false);
-    setLlmPct(null);
-    setModelTick((t) => t + 1);
-    if (res.ok) {
-      await onUpdateSettings({
-        aiLabs: {
-          ...currentLabs,
-          enabled: true,
-          mode: 'on-device-llm',
-          onDeviceModelId: modelId,
-        },
-      });
-      setLlmNote(`${recommendation.llmLabel} downloaded & active`);
-    } else {
-      setLlmNote(res.message);
-    }
-  };
-
   const c = theme.colors;
   const f = theme.fonts;
   const whisperActive =
     whisperDownloading || privacySettings.voiceEngine === 'whisper-on-device';
   const semanticActive =
     embDownloading || privacySettings.semanticSearchModelId !== 'off';
-  const llmActive =
-    llmDownloading ||
-    Boolean(privacySettings.aiLabs?.enabled && privacySettings.aiLabs.mode === 'on-device-llm');
 
   return (
     <View style={shared.leftStage}>
-      <Text style={[shared.headlineLeft, { color: c.textPrimary, fontFamily: f.serifMedium }]}>
-        Private intelligence, zero setup.
-      </Text>
-      <Text style={[shared.subtitleLeft, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-        Works instantly offline. Upgrade with local AI models anytime.
-      </Text>
+      <View style={styles.headerBlock}>
+        <Text style={[shared.headlineLeft, { color: c.textPrimary, fontFamily: f.serifMedium }]}>
+          Your thoughts{'\n'}stay yours.
+        </Text>
+        <Text style={[shared.subtitleLeft, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+          Private by default. Your memories start on your device. Add more powerful offline
+          intelligence whenever you want.
+        </Text>
+      </View>
 
-      {/* Ready-Now Sage Card */}
+      {/* Ready Now Status Card */}
       <View
         style={[
           styles.readyCard,
           {
             backgroundColor: c.successSoft,
-            borderColor: theme.isDark ? c.border : '#CFE6DA',
+            borderColor: theme.isDark ? c.border : '#D5E4DC',
           },
         ]}
       >
-        <Ionicons
-          name="shield-checkmark-outline"
-          size={20}
-          color={c.success}
-          style={{ marginTop: 2 }}
-        />
-        <View style={{ flex: 1, gap: 4 }}>
+        <View style={styles.readyHeader}>
+          <Ionicons name="shield-checkmark" size={20} color={c.success} />
           <Text style={[shared.rowTitle, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
-            Ready now · Built-in Offline Dictation
+            Ready now
           </Text>
-          <Text style={[shared.bodyDesc, { color: c.success, fontFamily: f.sansRegular }]}>
-            0 MB download · Live voice transcription · Airplane Mode ready.
-          </Text>
+        </View>
+        <View style={styles.readyList}>
+          {READY_NOW_ITEMS.map((item) => (
+            <View key={item} style={styles.readyRow}>
+              <Ionicons name="checkmark" size={16} color={c.success} style={{ marginTop: 2 }} />
+              <Text
+                style={[styles.readyRowText, { color: c.textPrimary, fontFamily: f.sansRegular }]}
+              >
+                {item}
+              </Text>
+            </View>
+          ))}
         </View>
       </View>
 
@@ -255,10 +210,10 @@ export function OfflineEngineStep({
           { color: c.textSecondary, fontFamily: f.sansSemiBold },
         ]}
       >
-        OPTIONAL ON-DEVICE UPGRADES
+        OPTIONAL UPGRADES
       </Text>
 
-      {/* Upgrade 1: On-Device Whisper */}
+      {/* Optional Upgrade 1: On-device Whisper */}
       <View
         style={[
           styles.upgradeCard,
@@ -267,24 +222,26 @@ export function OfflineEngineStep({
         ]}
       >
         <View style={styles.upgradeTop}>
-          <View style={{ flex: 1, gap: 4 }}>
+          <View style={styles.upgradeTextCol}>
             <View style={shared.cardHeaderInline}>
               <Text style={[shared.rowTitle, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
-                On-Device Whisper
+                On-device Whisper
               </Text>
-              <View style={[shared.microBadge, { backgroundColor: c.surfaceElevated }]}>
-                <Text
-                  style={[
-                    shared.microBadgeText,
-                    { color: c.textSecondary, fontFamily: f.sansMedium },
-                  ]}
-                >
-                  ~142 MB
-                </Text>
-              </View>
+              {whisperSizeLabel && (
+                <View style={[shared.microBadge, { backgroundColor: c.surfaceElevated }]}>
+                  <Text
+                    style={[
+                      shared.microBadgeText,
+                      { color: c.textSecondary, fontFamily: f.sansMedium },
+                    ]}
+                  >
+                    {whisperSizeLabel}
+                  </Text>
+                </View>
+              )}
             </View>
             <Text style={[shared.bodyDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-              Higher-accuracy local transcription for longer notes & accents.
+              More accurate local transcription for longer recordings.
             </Text>
           </View>
           {whisperDownloading ? (
@@ -301,6 +258,7 @@ export function OfflineEngineStep({
               value={whisperActive}
               onValueChange={handleToggleWhisper}
               trackColor={{ false: c.borderStrong, true: c.accent }}
+              accessibilityLabel="Enable On-device Whisper"
             />
           )}
         </View>
@@ -311,7 +269,7 @@ export function OfflineEngineStep({
         )}
       </View>
 
-      {/* Upgrade 2: Smart Offline Search */}
+      {/* Optional Upgrade 2: Smart Offline Search */}
       <View
         style={[
           styles.upgradeCard,
@@ -320,24 +278,26 @@ export function OfflineEngineStep({
         ]}
       >
         <View style={styles.upgradeTop}>
-          <View style={{ flex: 1, gap: 4 }}>
+          <View style={styles.upgradeTextCol}>
             <View style={shared.cardHeaderInline}>
               <Text style={[shared.rowTitle, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
                 Smart Offline Search
               </Text>
-              <View style={[shared.microBadge, { backgroundColor: c.surfaceElevated }]}>
-                <Text
-                  style={[
-                    shared.microBadgeText,
-                    { color: c.textSecondary, fontFamily: f.sansMedium },
-                  ]}
-                >
-                  ~67 MB
-                </Text>
-              </View>
+              {embeddingSizeLabel && (
+                <View style={[shared.microBadge, { backgroundColor: c.surfaceElevated }]}>
+                  <Text
+                    style={[
+                      shared.microBadgeText,
+                      { color: c.textSecondary, fontFamily: f.sansMedium },
+                    ]}
+                  >
+                    {embeddingSizeLabel}
+                  </Text>
+                </View>
+              )}
             </View>
             <Text style={[shared.bodyDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-              Find paraphrased notes by meaning — e.g. “gift for mom” finds “bought a saree”.
+              Find related memories by meaning, not just keywords.
             </Text>
           </View>
           {embDownloading ? (
@@ -354,6 +314,7 @@ export function OfflineEngineStep({
               value={semanticActive}
               onValueChange={handleToggleSemanticSearch}
               trackColor={{ false: c.borderStrong, true: c.accent }}
+              accessibilityLabel="Enable Smart Offline Search"
             />
           )}
         </View>
@@ -364,140 +325,65 @@ export function OfflineEngineStep({
         )}
       </View>
 
-      {/* Upgrade 3: Dynamic On-Device LLM (sized automatically to phone RAM & free storage) */}
-      {recommendation.recommendedLlmId ? (
-        <View
-          style={[
-            styles.upgradeCard,
-            CARD_SHADOW,
-            { backgroundColor: c.surface, borderColor: c.border },
-          ]}
-        >
-          <View style={styles.upgradeTop}>
-            <View style={{ flex: 1, gap: 4 }}>
-              <View style={shared.cardHeaderInline}>
-                <Text
-                  style={[shared.rowTitle, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}
-                >
-                  Local AI Understanding
-                </Text>
-                {recommendation.llmSizeLabel && (
-                  <View style={[shared.microBadge, { backgroundColor: c.surfaceElevated }]}>
-                    <Text
-                      style={[
-                        shared.microBadgeText,
-                        { color: c.textSecondary, fontFamily: f.sansMedium },
-                      ]}
-                    >
-                      {recommendation.llmSizeLabel}
-                    </Text>
-                  </View>
-                )}
-                {recommendation.badgeLabel && (
-                  <View style={[shared.microBadge, { backgroundColor: c.accentSoft }]}>
-                    <Text
-                      style={[
-                        shared.microBadgeText,
-                        { color: c.accent, fontFamily: f.sansSemiBold },
-                      ]}
-                    >
-                      {recommendation.badgeLabel}
-                    </Text>
-                  </View>
-                )}
-              </View>
-              <Text
-                style={[shared.bodyDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}
-              >
-                {recommendation.reason}
-              </Text>
-            </View>
-            {llmDownloading ? (
-              <View style={styles.downloadBadge}>
-                <ActivityIndicator size="small" color={c.accent} />
-                {llmPct !== null && (
-                  <Text
-                    style={[styles.downloadPct, { color: c.accent, fontFamily: f.sansSemiBold }]}
-                  >
-                    {llmPct}%
-                  </Text>
-                )}
-              </View>
-            ) : (
-              <Switch
-                value={llmActive}
-                onValueChange={handleToggleLocalLlm}
-                trackColor={{ false: c.borderStrong, true: c.accent }}
-              />
-            )}
-          </View>
-          {llmNote && (
-            <Text style={[styles.downloadNote, { color: c.accent, fontFamily: f.sansMedium }]}>
-              {llmNote}
-            </Text>
-          )}
-        </View>
-      ) : (
-        <View
-          style={[
-            styles.upgradeCard,
-            { backgroundColor: c.surfaceElevated, borderColor: c.border },
-          ]}
-        >
-          <View style={shared.cardHeaderInline}>
-            <Text style={[shared.rowTitle, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
-              Local AI Understanding
-            </Text>
-            <View style={[shared.microBadge, { backgroundColor: c.surface }]}>
-              <Text
-                style={[
-                  shared.microBadgeText,
-                  { color: c.textSecondary, fontFamily: f.sansMedium },
-                ]}
-              >
-                Built-in recommended
-              </Text>
-            </View>
-          </View>
-          <Text style={[shared.bodyDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-            {recommendation.reason}
-          </Text>
-        </View>
-      )}
-
       <Text
-        style={[styles.upgradeFootnote, { color: c.textSecondary, fontFamily: f.sansRegular }]}
+        style={[styles.upgradeFootnote, { color: c.textMuted, fontFamily: f.sansRegular }]}
       >
-        Optional models download once over Wi-Fi and stay 100% on your phone.
+        Optional models use additional device storage. You can download or remove them anytime in
+        Settings.
       </Text>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  headerBlock: {
+    gap: 6,
+    marginBottom: 4,
+  },
   readyCard: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 12,
     borderRadius: 20,
     borderWidth: 1,
-    padding: 16,
+    padding: 18,
+    gap: 12,
+  },
+  readyHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  readyList: {
+    gap: 8,
+  },
+  readyRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 9,
+  },
+  readyRowText: {
+    flex: 1,
+    fontSize: 13.5,
+    lineHeight: 20,
   },
   sectionEyebrow: {
     fontSize: 11,
     letterSpacing: 0.9,
     marginTop: 6,
+    paddingHorizontal: 2,
   },
   upgradeCard: {
     borderRadius: 20,
     borderWidth: 1,
-    padding: 16,
+    padding: 17,
     gap: 8,
   },
   upgradeTop: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
+  },
+  upgradeTextCol: {
+    flex: 1,
+    gap: 4,
   },
   downloadBadge: {
     alignItems: 'center',
@@ -514,5 +400,6 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     lineHeight: 18,
     marginTop: 2,
+    paddingHorizontal: 2,
   },
 });

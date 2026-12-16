@@ -11,9 +11,11 @@ import { OfflineTranscriptionProvider } from '../../src/adapters/ai/provider-reg
 import { LocalNluExtractor } from '../../src/core/engines/local-nlu-extractor';
 import { MukiService } from '../../src/core/usecases/muki-service';
 import {
+  ONBOARDING_SAMPLE_THOUGHTS,
   ONBOARDING_STEPS,
   OnboardingFlowController,
   buildFirstCapturePreview,
+  formatOnboardingReminderTime,
   shouldShowOnboarding,
 } from '../../src/core/usecases/onboarding-flow';
 
@@ -179,10 +181,82 @@ describe('OnboardingFlowController state machine', () => {
 
     expect(preview.memoryId).toBe(outcome.memory.id);
     expect(preview.title.length).toBeGreaterThan(0);
+    expect(preview.spokenText).toContain('call Alex about the trip');
     expect(preview.reminderCount + preview.taskCount).toBeGreaterThan(0);
 
     await service.updatePrivacySettings({ hasCompletedOnboarding: true });
     const updated = await service.getPrivacySettings();
     expect(updated.hasCompletedOnboarding).toBe(true);
+  });
+
+  it('transitions cleanly between voice capture and sample-thoughts mode on Screen 5', () => {
+    const ctrl = new OnboardingFlowController({
+      markCompleted: async () => {},
+      seedDemoData: async () => {},
+    });
+
+    ctrl.goTo('first-thought');
+    expect(ctrl.getSnapshot().screen5Mode).toBe('capture');
+    expect(ctrl.getSnapshot().selectedSampleIndex).toBe(0);
+    expect(ONBOARDING_SAMPLE_THOUGHTS).toHaveLength(3);
+
+    expect(ctrl.enterSamplesMode().screen5Mode).toBe('samples');
+    expect(ctrl.selectSampleIndex(2).selectedSampleIndex).toBe(2);
+    // Out-of-bounds selection is safely ignored
+    expect(ctrl.selectSampleIndex(99).selectedSampleIndex).toBe(2);
+
+    // First Back exits samples back to voice capture on step 5
+    const afterFirstBack = ctrl.back();
+    expect(afterFirstBack.stepId).toBe('first-thought');
+    expect(afterFirstBack.screen5Mode).toBe('capture');
+
+    // Second Back steps back to Screen 4
+    expect(ctrl.back().stepId).toBe('offline-engine');
+  });
+
+  it('marks onboarding completion idempotently on first successful capture without closing prematurely', async () => {
+    const persistCompletionOnFirstCapture = vi.fn(async () => {});
+    const markCompleted = vi.fn(async () => {});
+    const onFinished = vi.fn();
+
+    const ctrl = new OnboardingFlowController({
+      persistCompletionOnFirstCapture,
+      markCompleted,
+      seedDemoData: async () => {},
+      onFinished,
+    });
+
+    ctrl.goTo('first-thought');
+    const [ok1, ok2] = await Promise.all([
+      ctrl.markFirstCaptureCompleted(),
+      ctrl.markFirstCaptureCompleted(),
+    ]);
+
+    expect(ok1).toBe(true);
+    expect(ok2).toBe(true);
+    expect(persistCompletionOnFirstCapture).toHaveBeenCalledTimes(1);
+    expect(ctrl.getSnapshot().firstCaptureCompletionPersisted).toBe(true);
+    // User can still review/edit result card before tapping Open Muki
+    expect(onFinished).not.toHaveBeenCalled();
+
+    await ctrl.complete('completed-capture');
+    expect(onFinished).toHaveBeenCalledWith('completed-capture');
+
+    const replayed = ctrl.resetForReplay();
+    expect(replayed.firstCaptureCompletionPersisted).toBe(false);
+    expect(replayed.screen5Mode).toBe('capture');
+    expect(replayed.selectedSampleIndex).toBe(0);
+  });
+
+  it('formats onboarding reminder labels clearly for today, tomorrow, and later weekdays', () => {
+    const now = new Date(2026, 11, 16, 9, 0, 0); // Wed Dec 16, 2026
+    const today = new Date(2026, 11, 16, 17, 0, 0).toISOString();
+    const tomorrow = new Date(2026, 11, 17, 10, 0, 0).toISOString();
+    const friday = new Date(2026, 11, 18, 17, 0, 0).toISOString();
+
+    expect(formatOnboardingReminderTime(today, now)).toMatch(/^Today, 5:00\s?PM$/);
+    expect(formatOnboardingReminderTime(tomorrow, now)).toMatch(/^Tomorrow, 10:00\s?AM$/);
+    expect(formatOnboardingReminderTime(friday, now)).toMatch(/^Friday, 5:00\s?PM$/);
+    expect(formatOnboardingReminderTime('invalid-date', now)).toBeNull();
   });
 });
