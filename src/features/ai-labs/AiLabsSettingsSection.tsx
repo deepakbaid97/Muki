@@ -23,14 +23,10 @@ import {
   isOnDeviceLlmRuntimeAvailable,
 } from './on-device-llm';
 import { createAiLabsSecureVault } from './secure-vault';
-import {
-  assertLocalPrivateEndpoint,
-  validateCustomGgufUrl,
-} from './security-policy';
+import { validateCustomGgufUrl } from './security-policy';
 import {
   AI_LABS_SECRET_KEYS,
   AiLabsConfig,
-  AiLabsEngineMode,
   CloudLlmVendor,
   DEFAULT_AI_LABS_CONFIG,
   OnDeviceLlmModelId,
@@ -45,19 +41,12 @@ interface Props {
   readonly embedded?: boolean;
 }
 
-type EngineTab = 'builtin' | 'on-device' | 'custom';
-type CustomProviderMode = Extract<AiLabsEngineMode, 'cloud-llm' | 'kev-local' | 'jev-cloud'>;
+type EngineTab = 'builtin' | 'on-device' | 'cloud';
 
 const ENGINE_TABS: readonly { id: EngineTab; label: string }[] = [
   { id: 'builtin', label: 'Built-in' },
   { id: 'on-device', label: 'On-Device AI' },
-  { id: 'custom', label: 'Custom' },
-];
-
-const CUSTOM_PROVIDER_OPTIONS: readonly { id: CustomProviderMode; label: string }[] = [
-  { id: 'cloud-llm', label: 'Cloud LLM' },
-  { id: 'kev-local', label: 'Local Kev' },
-  { id: 'jev-cloud', label: 'Cloud Jev' },
+  { id: 'cloud', label: 'Cloud LLM' },
 ];
 
 const VENDOR_DEFAULTS: Record<CloudLlmVendor, string> = {
@@ -69,11 +58,7 @@ const VENDOR_DEFAULTS: Record<CloudLlmVendor, string> = {
 function resolveActiveTab(labs: AiLabsConfig): EngineTab {
   if (!labs.enabled || labs.mode === 'off') return 'builtin';
   if (labs.mode === 'on-device-llm') return 'on-device';
-  return 'custom';
-}
-
-function isCustomMode(mode: AiLabsEngineMode): mode is CustomProviderMode {
-  return mode === 'cloud-llm' || mode === 'kev-local' || mode === 'jev-cloud';
+  return 'cloud';
 }
 
 /**
@@ -96,19 +81,9 @@ export function AiLabsSettingsSection({
 
   const [vault] = useState(() => createAiLabsSecureVault());
   const deviceRecommendation = useMemo(() => recommendLocalModels(getDeviceCapabilities()), []);
-  const [lastCustomMode, setLastCustomMode] = useState<CustomProviderMode>(
-    isCustomMode(labs.mode) ? labs.mode : 'cloud-llm'
-  );
 
-  const [hasJevKey, setHasJevKey] = useState(false);
-  const [hasKevToken, setHasKevToken] = useState(false);
   const [hasCloudKey, setHasCloudKey] = useState(false);
 
-  const [kevUrlDraft, setKevUrlDraft] = useState(labs.kevLocalUrl);
-  const [kevTokenDraft, setKevTokenDraft] = useState('');
-  const [jevUrlDraft, setJevUrlDraft] = useState(labs.jevCloudUrl);
-  const [jevModelDraft, setJevModelDraft] = useState(labs.jevModelName);
-  const [jevKeyDraft, setJevKeyDraft] = useState('');
   const [customGgufDraft, setCustomGgufDraft] = useState(labs.customGgufUrl);
   const [cloudModelDraft, setCloudModelDraft] = useState(labs.cloudLlmModel);
   const [cloudKeyDraft, setCloudKeyDraft] = useState('');
@@ -119,18 +94,9 @@ export function AiLabsSettingsSection({
   const [, setTick] = useState(0);
 
   const activeTab = resolveActiveTab(labs);
-  const activeCustomMode: CustomProviderMode = isCustomMode(labs.mode)
-    ? labs.mode
-    : lastCustomMode;
 
   const refreshKeyPresence = async () => {
-    const [j, k, cl] = await Promise.all([
-      vault.getSecret(AI_LABS_SECRET_KEYS.jevCloudApiKey),
-      vault.getSecret(AI_LABS_SECRET_KEYS.kevLocalToken),
-      vault.getSecret(AI_LABS_SECRET_KEYS.cloudLlmApiKey),
-    ]);
-    setHasJevKey(Boolean(j));
-    setHasKevToken(Boolean(k));
+    const cl = await vault.getSecret(AI_LABS_SECRET_KEYS.cloudLlmApiKey);
     setHasCloudKey(Boolean(cl));
   };
 
@@ -153,13 +119,7 @@ export function AiLabsSettingsSection({
       await updateLabs({ enabled: true, mode: 'on-device-llm' });
       return;
     }
-    await updateLabs({ enabled: true, mode: activeCustomMode });
-  };
-
-  const handleSelectCustomMode = async (mode: CustomProviderMode) => {
-    setStatusMsg(null);
-    setLastCustomMode(mode);
-    await updateLabs({ enabled: true, mode });
+    await updateLabs({ enabled: true, mode: 'cloud-llm' });
   };
 
   const handleSaveSecret = async (
@@ -187,8 +147,6 @@ export function AiLabsSettingsSection({
     await vault.eraseAllLabsSecrets();
     await eraseAllLabsModels();
     await onUpdatePrivacy({ aiLabs: { ...DEFAULT_AI_LABS_CONFIG } });
-    setKevTokenDraft('');
-    setJevKeyDraft('');
     setCloudKeyDraft('');
     setCustomGgufDraft('');
     await refreshKeyPresence();
@@ -200,7 +158,7 @@ export function AiLabsSettingsSection({
   const anyModelDownloaded =
     ON_DEVICE_LLM_MODELS.some((m) => isLabsModelDownloaded(m.id)) ||
     isLabsModelDownloaded('custom');
-  const hasStoredArtifacts = anyModelDownloaded || hasJevKey || hasKevToken || hasCloudKey;
+  const hasStoredArtifacts = anyModelDownloaded || hasCloudKey;
 
   return (
     <View style={styles.container}>
@@ -498,42 +456,10 @@ export function AiLabsSettingsSection({
         </>
       )}
 
-      {/* TAB 3: CUSTOM PROVIDERS (Cloud LLM / Local Kev / Cloud Jev) */}
-      {activeTab === 'custom' && (
+      {/* TAB 3: OPT-IN CLOUD LLM (BYOK) */}
+      {activeTab === 'cloud' && (
         <>
-          <View style={styles.providerPills}>
-            {CUSTOM_PROVIDER_OPTIONS.map((opt) => {
-              const active = activeCustomMode === opt.id;
-              return (
-                <Pressable
-                  key={opt.id}
-                  onPress={() => handleSelectCustomMode(opt.id)}
-                  style={[
-                    styles.pill,
-                    {
-                      backgroundColor: active ? c.accent : c.surface,
-                      borderColor: active ? c.accent : c.border,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.pillText,
-                      {
-                        color: active ? c.accentText : c.textSecondary,
-                        fontFamily: active ? f.sansSemiBold : f.sansMedium,
-                      },
-                    ]}
-                  >
-                    {opt.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-
-          {activeCustomMode === 'cloud-llm' && (
-            <SettingsSection theme={theme} title="CLOUD LLM (BYOK)">
+          <SettingsSection theme={theme} title="CLOUD LLM (BYOK)">
               <View style={styles.customCard}>
                 <View style={styles.rowBetween}>
                   <Text
@@ -677,236 +603,8 @@ export function AiLabsSettingsSection({
                     </Pressable>
                   )}
                 </View>
-              </View>
-            </SettingsSection>
-          )}
-
-          {activeCustomMode === 'kev-local' && (
-            <SettingsSection theme={theme} title="LOCAL KEV (LAN / LOOPBACK)">
-              <View style={styles.customCard}>
-                <Text style={[styles.rowDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-                  Calls POST /v1/systemone on localhost or private LAN only. Public URLs are blocked.
-                </Text>
-                <View style={styles.inputRow}>
-                  <TextInput
-                    value={kevUrlDraft}
-                    onChangeText={setKevUrlDraft}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    placeholder="http://192.168.1.10:8000"
-                    placeholderTextColor={c.textMuted}
-                    style={[
-                      styles.input,
-                      { flex: 1, borderColor: c.border, color: c.textPrimary, fontFamily: f.sansRegular },
-                    ]}
-                  />
-                  <Pressable
-                    onPress={async () => {
-                      try {
-                        const safe = assertLocalPrivateEndpoint(kevUrlDraft);
-                        await updateLabs({ kevLocalUrl: safe });
-                        setStatusMsg(`Local Kev endpoint saved (${safe}).`);
-                      } catch (err) {
-                        setStatusMsg(err instanceof Error ? err.message : 'Invalid local URL');
-                      }
-                    }}
-                    style={[styles.statusPill, { backgroundColor: c.accent }]}
-                  >
-                    <Text
-                      style={[
-                        styles.statusPillText,
-                        { color: c.accentText, fontFamily: f.sansSemiBold },
-                      ]}
-                    >
-                      Save
-                    </Text>
-                  </Pressable>
-                </View>
-
-                <View style={styles.inputRow}>
-                  <TextInput
-                    value={kevTokenDraft}
-                    onChangeText={setKevTokenDraft}
-                    secureTextEntry
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    placeholder={hasKevToken ? 'Token stored in Keystore ✓' : 'Optional bearer token'}
-                    placeholderTextColor={c.textMuted}
-                    style={[
-                      styles.input,
-                      { flex: 1, borderColor: c.border, color: c.textPrimary, fontFamily: f.sansRegular },
-                    ]}
-                  />
-                  {hasKevToken ? (
-                    <Pressable
-                      onPress={() =>
-                        handleRemoveSecret(AI_LABS_SECRET_KEYS.kevLocalToken, 'Kev token')
-                      }
-                      style={[styles.statusPill, { backgroundColor: c.dangerSoft }]}
-                    >
-                      <Text
-                        style={[
-                          styles.statusPillText,
-                          { color: c.danger, fontFamily: f.sansSemiBold },
-                        ]}
-                      >
-                        Remove
-                      </Text>
-                    </Pressable>
-                  ) : (
-                    <Pressable
-                      onPress={() =>
-                        handleSaveSecret(
-                          AI_LABS_SECRET_KEYS.kevLocalToken,
-                          kevTokenDraft,
-                          () => setKevTokenDraft(''),
-                          'Kev token'
-                        )
-                      }
-                      style={[styles.statusPill, { backgroundColor: c.accentSoft }]}
-                    >
-                      <Text
-                        style={[
-                          styles.statusPillText,
-                          { color: c.accent, fontFamily: f.sansSemiBold },
-                        ]}
-                      >
-                        Store
-                      </Text>
-                    </Pressable>
-                  )}
-                </View>
-              </View>
-            </SettingsSection>
-          )}
-
-          {activeCustomMode === 'jev-cloud' && (
-            <SettingsSection theme={theme} title="CLOUD JEV (OPT-IN)">
-              <View style={styles.customCard}>
-                <View style={styles.rowBetween}>
-                  <Text
-                    style={[
-                      styles.rowDesc,
-                      {
-                        flex: 1,
-                        color: labs.allowCloudRequests ? c.success : c.warning,
-                        fontFamily: f.sansSemiBold,
-                      },
-                    ]}
-                  >
-                    {labs.allowCloudRequests
-                      ? 'External requests enabled'
-                      : 'External requests blocked (off by default)'}
-                  </Text>
-                  <Switch
-                    value={Boolean(labs.allowCloudRequests)}
-                    onValueChange={(val) => updateLabs({ allowCloudRequests: val })}
-                    trackColor={{ false: c.borderStrong, true: c.accent }}
-                  />
-                </View>
-
-                <View style={styles.inputRow}>
-                  <TextInput
-                    value={jevUrlDraft}
-                    onChangeText={setJevUrlDraft}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    placeholder="https://api.typesafe.ai"
-                    placeholderTextColor={c.textMuted}
-                    style={[
-                      styles.input,
-                      { flex: 1.4, borderColor: c.border, color: c.textPrimary, fontFamily: f.sansRegular },
-                    ]}
-                  />
-                  <TextInput
-                    value={jevModelDraft}
-                    onChangeText={setJevModelDraft}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    placeholder="jev-1"
-                    placeholderTextColor={c.textMuted}
-                    style={[
-                      styles.input,
-                      { flex: 0.7, borderColor: c.border, color: c.textPrimary, fontFamily: f.sansRegular },
-                    ]}
-                  />
-                  <Pressable
-                    onPress={async () => {
-                      await updateLabs({
-                        jevCloudUrl: jevUrlDraft.trim(),
-                        jevModelName: jevModelDraft.trim() || 'jev-1',
-                      });
-                      setStatusMsg('Jev endpoint & model updated.');
-                    }}
-                    style={[styles.statusPill, { backgroundColor: c.accent }]}
-                  >
-                    <Text
-                      style={[
-                        styles.statusPillText,
-                        { color: c.accentText, fontFamily: f.sansSemiBold },
-                      ]}
-                    >
-                      Save
-                    </Text>
-                  </Pressable>
-                </View>
-
-                <View style={styles.inputRow}>
-                  <TextInput
-                    value={jevKeyDraft}
-                    onChangeText={setJevKeyDraft}
-                    secureTextEntry
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    placeholder={hasJevKey ? 'API key stored in Keystore ✓' : 'Paste Jev API key'}
-                    placeholderTextColor={c.textMuted}
-                    style={[
-                      styles.input,
-                      { flex: 1, borderColor: c.border, color: c.textPrimary, fontFamily: f.sansRegular },
-                    ]}
-                  />
-                  {hasJevKey ? (
-                    <Pressable
-                      onPress={() =>
-                        handleRemoveSecret(AI_LABS_SECRET_KEYS.jevCloudApiKey, 'Jev API key')
-                      }
-                      style={[styles.statusPill, { backgroundColor: c.dangerSoft }]}
-                    >
-                      <Text
-                        style={[
-                          styles.statusPillText,
-                          { color: c.danger, fontFamily: f.sansSemiBold },
-                        ]}
-                      >
-                        Remove
-                      </Text>
-                    </Pressable>
-                  ) : (
-                    <Pressable
-                      onPress={() =>
-                        handleSaveSecret(
-                          AI_LABS_SECRET_KEYS.jevCloudApiKey,
-                          jevKeyDraft,
-                          () => setJevKeyDraft(''),
-                          'Jev API key'
-                        )
-                      }
-                      style={[styles.statusPill, { backgroundColor: c.accentSoft }]}
-                    >
-                      <Text
-                        style={[
-                          styles.statusPillText,
-                          { color: c.accent, fontFamily: f.sansSemiBold },
-                        ]}
-                      >
-                        Store
-                      </Text>
-                    </Pressable>
-                  )}
-                </View>
-              </View>
-            </SettingsSection>
-          )}
+            </View>
+          </SettingsSection>
 
           <Text style={[styles.footnote, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
             API keys are stored only in hardware Keystore and never included in backups.

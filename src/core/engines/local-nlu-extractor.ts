@@ -56,12 +56,12 @@ function addDays(base: Date, days: number): Date {
  * Normalizes real speech recognition artifacts (like "10:00 a.m.", "10 A.M", "Uh,")
  * for clean NLU parsing without mutating the user's raw saved transcript.
  */
-function normalizeSpeechForParsing(text: string): string {
+export function normalizeSpeechForParsing(text: string): string {
   return text
     .replace(/\b(\d{1,2}(?::\d{2})?)\s*a\.?\s*m\.?(?=\s|[.,!?]|$)/gi, '$1 am')
     .replace(/\b(\d{1,2}(?::\d{2})?)\s*p\.?\s*m\.?(?=\s|[.,!?]|$)/gi, '$1 pm')
     .replace(/,?\s*\b(?:uh|um|umm|uhh|er)\b,?/gi, ' ')
-    .replace(/\s+/g, ' ')
+    .replace(/\s+/g, ' ' )
     .trim();
 }
 
@@ -88,7 +88,7 @@ function parseTimeOfDay(text: string): { hour: number; minute: number } | null {
   return null;
 }
 
-interface ParsedTemporal {
+export interface ParsedTemporal {
   dueDate: string | null; // YYYY-MM-DD
   triggerAt: string | null; // YYYY-MM-DDTHH:MM:00 (local wall-clock time!)
   hasExplicitTime: boolean;
@@ -133,7 +133,7 @@ function parseRelativeMinutes(lower: string): { totalMinutes: number; rawPhrase:
   return null;
 }
 
-function parseTemporal(text: string, now: Date): ParsedTemporal {
+export function parseTemporal(text: string, now: Date): ParsedTemporal {
   const lower = text.toLowerCase();
   const time = parseTimeOfDay(text);
 
@@ -349,7 +349,7 @@ interface ParsedLocationTrigger {
   rawPhrase: string;
 }
 
-function parseLocationTrigger(
+export function parseLocationTrigger(
   text: string,
   savedPlaces: readonly SavedPlace[]
 ): ParsedLocationTrigger | null {
@@ -542,12 +542,16 @@ export function splitIntoClauses(text: string): string[] {
   return clauses.length > 0 ? clauses : [text];
 }
 
-function cleanActionTitle(raw: string): string {
+export function cleanActionTitle(raw: string): string {
   const normalized = normalizeSpeechForParsing(raw);
   const trimmed = normalized
     .replace(/^.*?\bi\s+promised\s+[A-Z][a-z]+\s+(?:that\s+)?i\s+would\s+/i, '')
     .replace(
-      /^(?:also\s+|oh\s+and\s+)?(?:remind\s+me\s+(?:in\s+(?:\d+|a|an|half\s+an|one|two|three)\s*(?:hours?|hrs?|minutes?|mins?|min)(?:\s*(?:and\s*)?\d+\s*(?:minutes?|mins?))?\s+)?(?:to\s+)?|i\s+want\s+to\s+|i'd\s+like\s+to\s+|i\s+would\s+like\s+to\s+|i\s+plan\s+to\s+|i'm\s+going\s+to\s+|i\s+need\s+to\s+|i\s+should\s+|i\s+have\s+to\s+|i\s+must\s+|i\s+promised\s+[A-Z][a-z]+\s+(?:that\s+)?i\s+would\s+|please\s+)/i,
+      /^(?:(?:so|well|okay|ok|hey|actually|by\s+the\s+way|also|oh\s+and|and\s+also)\s*,?\s*)+/i,
+      ''
+    )
+    .replace(
+      /^(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+|also\s+)?)?(?:set\s+a\s+reminder\s+(?:to\s+)?(?:remind\s+me\s+(?:to\s+)?)?|remind\s+me\s+(?:in\s+(?:\d+|a|an|half\s+an|one|two|three)\s*(?:hours?|hrs?|minutes?|mins?|min)(?:\s*(?:and\s*)?\d+\s*(?:minutes?|mins?))?\s+)?(?:to\s+)?|i\s+want\s+to\s+|i'd\s+like\s+to\s+|i\s+would\s+like\s+to\s+|i\s+plan\s+to\s+|i'm\s+going\s+to\s+|i\s+need\s+to\s+|i\s+should\s+|i\s+have\s+to\s+|i\s+must\s+|i\s+promised\s+[A-Z][a-z]+\s+(?:that\s+)?i\s+would\s+|please\s+)/i,
       ''
     )
     .replace(
@@ -568,6 +572,7 @@ function cleanActionTitle(raw: string): string {
     )
     .replace(/,?\s*at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/gi, '')
     .replace(/\s+(?:when\s+i\s+(?:get|reach|arrive|leave).*|by\s+\w+|before\s+\w+)\.?$/i, '')
+    .trim()
     .replace(/^(?:to)\s+/i, '')
     .replace(/\s*\.\s*(?=to\s+)/gi, ' ')
     .replace(/\s*,\s*/g, ' ')

@@ -180,6 +180,28 @@ export const checklistWidgetPlugin: WidgetDetectorPlugin<'checklist', ChecklistW
 
     const candidates: WidgetCandidate<'checklist', ChecklistWidgetData>[] = [];
 
+    // 1b. Structured embedded list additions from the Unified Intent Engine (mixed-intent notes)
+    if (ctx.extracted.embeddedListAdditions && ctx.extracted.embeddedListAdditions.length > 0) {
+      for (const add of ctx.extracted.embeddedListAdditions) {
+        if (add.items.length === 0) continue;
+        candidates.push({
+          type: 'checklist',
+          title: add.listName,
+          confidence: 0.95,
+          reason: 'Structured multi-intent list addition',
+          matchedClause: `${add.listName}: ${add.items.join(', ')}`,
+          data: {
+            listName: add.listName,
+            isLivingList: false,
+            items: buildItems(add.items, ctx),
+          },
+        });
+      }
+      if (candidates.length > 0) {
+        return candidates;
+      }
+    }
+
     // 2. Clause-level explicit list additions inside mixed notes:
     //    e.g. "Dr. Mehta said vitamin D is low. Also add Vitamin D3 drops and oats to my shopping list."
     //    or "...and also can you please add apple and milk to my grocery list so I can buy it."
