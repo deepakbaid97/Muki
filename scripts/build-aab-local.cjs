@@ -12,7 +12,9 @@ function ensureSpaceFreeSdkPath(rawSdk) {
   if (process.platform !== 'win32' || !rawSdk || !rawSdk.includes(' ')) {
     return rawSdk;
   }
-  const junctionPath = path.join(projectRoot, '.sdk');
+  // Keep the space-free SDK junction outside the repo root so Expo prebuild/tinyglobby
+  // never scans the entire Android SDK/NDK tree when running on Windows.
+  const junctionPath = path.join(path.parse(projectRoot).root, 'muki-sdk');
   if (!fs.existsSync(junctionPath)) {
     execFileSync('cmd.exe', ['/c', 'mklink', '/J', junctionPath, rawSdk], {
       stdio: 'ignore',

@@ -59,6 +59,7 @@ function createFakeSpeechModule() {
   const listeners = new Map<string, Set<(ev: any) => void>>();
   let stopImpl: () => void = () => {};
   let abortImpl: () => void = () => {};
+  let lastStartOptions: any = null;
 
   const emit = (eventName: string, payload: any) => {
     for (const fn of [...(listeners.get(eventName) ?? [])]) {
@@ -84,7 +85,9 @@ function createFakeSpeechModule() {
         },
       };
     },
-    start: () => {},
+    start: (opts) => {
+      lastStartOptions = opts;
+    },
     stop: () => stopImpl(),
     abort: () => abortImpl(),
   };
@@ -92,6 +95,7 @@ function createFakeSpeechModule() {
   return {
     mod,
     emit,
+    getLastStartOptions: () => lastStartOptions,
     listenerCount: () =>
       Array.from(listeners.values()).reduce((sum, set) => sum + set.size, 0),
     onStop: (fn: () => void) => {
@@ -203,6 +207,35 @@ describe('Live On-Device Speech Stop Lifecycle', () => {
     expect(stoppedUri).toBe(PIXEL_AUDIO.uri);
     expect(errors).toEqual([]);
     expect(fake.listenerCount()).toBe(0);
+  });
+
+  it('requests 16 kHz Int16 PCM WAV recording options so iOS matches Whisper and WAV stitching', async () => {
+    const { startLiveOnDeviceSpeech } = await import('../../src/adapters/native/on-device-speech');
+    const fake = createFakeSpeechModule();
+
+    const handle = await startLiveOnDeviceSpeech({
+      speechModule: fake.mod,
+      outputDirectory: 'file:///var/mobile/Containers/Data/Application/Documents/muki_audio',
+      outputFileName: 'voice_ios.wav',
+      callbacks: {
+        onPartial: () => {},
+        onFinal: () => {},
+        onVolume: () => {},
+        onAudioSaved: () => {},
+        onError: () => {},
+        onEnd: () => {},
+      },
+    });
+
+    expect(handle).not.toBeNull();
+    expect(fake.getLastStartOptions()?.recordingOptions).toEqual({
+      persist: true,
+      outputDirectory: 'file:///var/mobile/Containers/Data/Application/Documents/muki_audio',
+      outputFileName: 'voice_ios.wav',
+      outputSampleRate: 16000,
+      outputEncoding: 'pcmFormatInt16',
+    });
+    handle!.abort();
   });
 });
 

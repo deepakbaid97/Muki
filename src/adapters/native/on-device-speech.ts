@@ -238,6 +238,11 @@ export async function startLiveOnDeviceSpeech(options: {
         persist: true,
         outputDirectory: options.outputDirectory,
         outputFileName: options.outputFileName,
+        // On iOS, default recording is 48 kHz Float32 WAV (audioFormat=3), which breaks
+        // PCM WAV stitching (pause/resume) and Whisper's 16 kHz 16-bit PCM expectation.
+        // Android ignores these two fields and already records 16 kHz Int16 PCM WAV.
+        outputSampleRate: 16000,
+        outputEncoding: 'pcmFormatInt16',
       };
     }
 

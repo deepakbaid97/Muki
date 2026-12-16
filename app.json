@@ -9,10 +9,16 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "bundleIdentifier": "app.muki.assistant",
-      "supportsTablet": true,
+      "supportsTablet": false,
       "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
         "NSMicrophoneUsageDescription": "Muki uses the microphone only when you explicitly capture a voice thought.",
         "NSSpeechRecognitionUsageDescription": "Muki transcribes your voice thoughts privately on your device."
+      },
+      "privacyManifests": {
+        "NSPrivacyTracking": false,
+        "NSPrivacyTrackingDomains": [],
+        "NSPrivacyCollectedDataTypes": []
       }
     },
     "android": {
@@ -63,6 +69,7 @@
       "./plugins/withPixelQuickCapture.cjs",
       "./plugins/withFloatingVoiceOverlay.cjs",
       "./plugins/withAndroidPrivacyManifest.cjs",
+      "./plugins/withAndroidSizeOptimization.cjs",
       "llama.rn",
       [
         "expo-splash-screen",
@@ -86,8 +93,7 @@
             "enableShrinkResourcesInReleaseBuilds": true,
             "gifEnabled": false,
             "buildArchs": [
-              "arm64-v8a",
-              "x86_64"
+              "arm64-v8a"
             ],
             "extraProguardRules": "-keep class com.rnllama.** { *; }\n-keep class com.rnwhisper.** { *; }\n-keep class app.muki.assistant.MukiFloatingOverlayModule { *; }\n-keep class app.muki.assistant.MukiFloatingOverlayPackage { *; }\n-keep class app.muki.assistant.MukiFloatingOverlayService { *; }\n-keep class app.muki.assistant.MukiMascotBadgeView { *; }\n-keep class app.muki.assistant.MukiFloatingBadgeTileService { *; }\n-keep class app.muki.assistant.MukiCaptureTileService { *; }\n-keep class app.muki.assistant.MukiWavRecorder { *; }"
           }
