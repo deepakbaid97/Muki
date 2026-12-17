@@ -10,10 +10,15 @@
     "ios": {
       "bundleIdentifier": "app.muki.assistant",
       "supportsTablet": false,
+      "entitlements": {
+        "com.apple.developer.kernel.extended-virtual-addressing": true,
+        "com.apple.developer.kernel.increased-memory-limit": true
+      },
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSMicrophoneUsageDescription": "Muki uses the microphone only when you explicitly capture a voice thought.",
-        "NSSpeechRecognitionUsageDescription": "Muki transcribes your voice thoughts privately on your device."
+        "NSSpeechRecognitionUsageDescription": "Muki transcribes your voice thoughts privately on your device.",
+        "NSPhotoLibraryUsageDescription": "Muki only accesses files or media you explicitly choose when exporting or restoring backups via the iOS system picker or share sheet."
       },
       "privacyManifests": {
         "NSPrivacyTracking": false,
