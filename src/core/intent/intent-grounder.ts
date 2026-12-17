@@ -35,7 +35,7 @@ const META_LIST_DISCUSSION_RE =
 function stemToken(token: string): string {
   if (token.length <= 3) return token;
   if (token.endsWith('ies') && token.length > 4) return `${token.slice(0, -3)}y`;
-  if (token.endsWith('es') && token.length > 4) return token.slice(0, -2);
+  if (/(?:ch|sh|x|z|ss|o)es$/.test(token) && token.length > 4) return token.slice(0, -2);
   if (token.endsWith('s') && !token.endsWith('ss')) return token.slice(0, -1);
   return token;
 }
@@ -51,22 +51,44 @@ function normalizeTokens(text: string): string[] {
 
 /**
  * Deterministic anti-hallucination guard:
- * Verifies that an LLM-extracted phrase (list item, person name, project name)
- * is genuinely grounded in the user's transcript tokens (with plural/stem tolerance).
+ * Verifies that an LLM-extracted phrase (list item, person name, project name, task)
+ * is genuinely grounded in the user's transcript tokens using whole-token / stem matching
+ * (never unanchored substring matching like "ice" inside "office" or "ham" inside "shampoo").
  */
-export function isGroundedInTranscript(phrase: string, transcript: string): boolean {
+export function isGroundedInTranscript(
+  phrase: string,
+  transcript: string,
+  options?: { readonly requireAllTokens?: boolean }
+): boolean {
   const phraseTokens = normalizeTokens(phrase);
   if (phraseTokens.length === 0) return false;
-  const transcriptTokens = new Set(normalizeTokens(transcript));
-  const transcriptLower = transcript.toLowerCase();
+  const transcriptTokenList = normalizeTokens(transcript);
+  const transcriptTokens = new Set(transcriptTokenList);
 
   let matched = 0;
   for (const tok of phraseTokens) {
-    if (transcriptTokens.has(tok) || transcriptLower.includes(tok)) {
+    if (transcriptTokens.has(tok)) {
+      matched += 1;
+      continue;
+    }
+    // Allow minor morphological suffix variance (e.g. "organise"/"organising") only for
+    // longer tokens (>= 5 chars) at whole-token boundaries — never arbitrary substrings.
+    if (
+      tok.length >= 5 &&
+      transcriptTokenList.some(
+        (t) =>
+          t.length >= 5 &&
+          Math.abs(t.length - tok.length) <= 3 &&
+          (t.startsWith(tok) || tok.startsWith(t))
+      )
+    ) {
       matched += 1;
     }
   }
-  // Require at least half of non-stop tokens (and >= 1) to be present in the transcript
+
+  if (options?.requireAllTokens) {
+    return matched === phraseTokens.length;
+  }
   return matched >= Math.ceil(phraseTokens.length / 2);
 }
 
@@ -159,7 +181,7 @@ export function groundStructuredIntentPlan(input: GroundIntentInput): GroundedIn
     new Set(
       plan.people
         .map((p) => p.trim())
-        .filter((p) => p.length >= 2 && isGroundedInTranscript(p, normalizedText))
+        .filter((p) => p.length >= 2 && isGroundedInTranscript(p, normalizedText, { requireAllTokens: true }))
     )
   );
 
@@ -167,7 +189,7 @@ export function groundStructuredIntentPlan(input: GroundIntentInput): GroundedIn
     new Set(
       plan.projects
         .map((p) => p.trim())
-        .filter((p) => p.length >= 2 && isGroundedInTranscript(p, normalizedText))
+        .filter((p) => p.length >= 2 && isGroundedInTranscript(p, normalizedText, { requireAllTokens: true }))
     )
   );
 
@@ -194,7 +216,7 @@ export function groundStructuredIntentPlan(input: GroundIntentInput): GroundedIn
         const cleaned = cleanListItem(rawItem);
         if (!cleaned || cleaned.length > 48 || cleaned.split(/\s+/).length > 5) continue;
         if (peopleSetLower.has(cleaned.toLowerCase())) continue;
-        if (!isGroundedInTranscript(cleaned, normalizedText)) continue;
+        if (!isGroundedInTranscript(cleaned, normalizedText, { requireAllTokens: true })) continue;
         const key = cleaned.toLowerCase();
         if (!seen.has(key)) {
           seen.add(key);
@@ -263,6 +285,7 @@ export function groundStructuredIntentPlan(input: GroundIntentInput): GroundedIn
       : null;
 
     if (location) {
+      const needsClarification = location.matchedPlace === null;
       reminders.push({
         title,
         triggerType: 'location',
@@ -270,8 +293,10 @@ export function groundStructuredIntentPlan(input: GroundIntentInput): GroundedIn
         recurrence: 'none',
         locationEvent: location.locationEvent,
         placeLabel: location.placeLabel,
-        needsClarification: false,
-        clarificationPrompt: null,
+        needsClarification,
+        clarificationPrompt: needsClarification
+          ? `Where is "${location.placeLabel}" located? Save this place to activate your location reminder.`
+          : null,
       });
       continue;
     }
@@ -309,10 +334,12 @@ export function groundStructuredIntentPlan(input: GroundIntentInput): GroundedIn
     const temporal = c.whenPhrase
       ? parseTemporal(normalizeSpeechForParsing(c.whenPhrase), now)
       : null;
+    const summaryLower = summary.toLowerCase();
+    const mentionedPerson = people.find((p) => summaryLower.includes(p.toLowerCase())) ?? null;
     const personName =
-      c.person && isGroundedInTranscript(c.person, normalizedText)
+      c.person && isGroundedInTranscript(c.person, normalizedText, { requireAllTokens: true })
         ? c.person.trim()
-        : (people[0] ?? null);
+        : (mentionedPerson ?? (people.length === 1 ? people[0]! : null));
     commitments.push({
       summary,
       personName,

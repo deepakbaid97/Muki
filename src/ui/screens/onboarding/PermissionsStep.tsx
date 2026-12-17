@@ -23,7 +23,6 @@ interface PermissionsStepProps {
   readonly overlayState: FloatingOverlayState;
   readonly refreshOverlayState: () => Promise<FloatingOverlayState>;
   readonly onMicGrantedChange?: (granted: boolean) => void;
-  readonly onContinueByTyping: () => void;
   readonly showToast: (msg: string) => void;
 }
 
@@ -41,7 +40,6 @@ export function PermissionsStep({
   overlayState,
   refreshOverlayState,
   onMicGrantedChange,
-  onContinueByTyping,
   showToast,
 }: PermissionsStepProps) {
   const [micStatus, setMicStatus] = useState<PermissionCheckState>('undetermined');
@@ -209,7 +207,8 @@ export function PermissionsStep({
           Capture the moment{'\n'}it arrives.
         </Text>
         <Text style={[shared.subtitleLeft, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-          Grant only what you need — you can change anything anytime.
+          Allow microphone access so Muki can hear your thoughts. Reminders and the floating badge
+          are optional.
         </Text>
       </View>
 
@@ -261,7 +260,7 @@ export function PermissionsStep({
                     },
                   ]}
                 >
-                  {micDenied ? 'NOT ALLOWED' : 'CORE'}
+                  {micDenied ? 'NOT ALLOWED' : 'REQUIRED'}
                 </Text>
               </View>
             </View>
@@ -271,38 +270,23 @@ export function PermissionsStep({
                 <Text
                   style={[shared.bodyDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}
                 >
-                  No worries — typing works right away. Enable microphone access in Settings
-                  whenever you’d like to speak.
+                  Microphone permission is required to continue voice setup. Enable microphone
+                  access for Muki in Settings, then return here.
                 </Text>
                 <View style={styles.recoveryActions}>
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel="Open device settings"
                     onPress={handleOpenSettings}
-                    style={[styles.inlineActionPill, { backgroundColor: c.accentSoft }]}
+                    style={[styles.inlineActionPill, { backgroundColor: c.accent }]}
                   >
                     <Text
                       style={[
                         styles.inlineActionText,
-                        { color: c.accent, fontFamily: f.sansSemiBold },
+                        { color: c.accentText, fontFamily: f.sansSemiBold },
                       ]}
                     >
                       Open Settings
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Continue by typing"
-                    onPress={onContinueByTyping}
-                    style={[styles.inlineActionPill, { backgroundColor: c.surfaceElevated }]}
-                  >
-                    <Text
-                      style={[
-                        styles.inlineActionText,
-                        { color: c.textSecondary, fontFamily: f.sansMedium },
-                      ]}
-                    >
-                      Continue by typing
                     </Text>
                   </Pressable>
                 </View>
@@ -312,7 +296,7 @@ export function PermissionsStep({
                 <Text
                   style={[shared.bodyDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}
                 >
-                  Tap to speak or keep long-press to type. Never listens in the background.
+                  Needed to capture voice thoughts. Never listens in the background.
                 </Text>
                 {micStatus === 'granted' ? (
                   <View

@@ -5,7 +5,11 @@ import {
 } from '../../core/domain/types';
 import { StructuredIntentPlan, fuseStructuredIntentPlan } from '../../core/intent';
 import { ExtractionProvider, SecureVaultPort } from '../../core/ports/interfaces';
-import { getDefaultCloudEndpoint, queryCloudLlmIntentPlan } from './cloud-llm-adapter';
+import {
+  CloudLlmErrorKind,
+  getDefaultCloudEndpoint,
+  queryCloudLlmIntentPlanDetailed,
+} from './cloud-llm-adapter';
 import { assertCloudLabsCallAllowed } from './security-policy';
 import { AI_LABS_SECRET_KEYS, AiLabsConfig, OnDeviceLlmModelId } from './types';
 
@@ -18,6 +22,11 @@ export interface LabsExtractionDeps {
     modelId: OnDeviceLlmModelId
   ) => Promise<StructuredIntentPlan | null>;
   readonly fetchImpl?: typeof fetch;
+  readonly onCloudError?: (err: {
+    readonly errorKind: CloudLlmErrorKind;
+    readonly status?: number;
+    readonly message: string;
+  }) => void;
 }
 
 /**
@@ -33,8 +42,17 @@ export interface LabsExtractionDeps {
 export class LabsExtractionProvider implements ExtractionProvider {
   readonly id = 'muki-structured-intent-decorator-v2';
   readonly origin: ProcessingOrigin = 'local-offline';
+  private lastCloudError: {
+    readonly errorKind: CloudLlmErrorKind;
+    readonly status?: number;
+    readonly message: string;
+  } | null = null;
 
   constructor(private readonly deps: LabsExtractionDeps) {}
+
+  getLastCloudError() {
+    return this.lastCloudError;
+  }
 
   async extract(input: {
     text: string;
@@ -76,7 +94,7 @@ export class LabsExtractionProvider implements ExtractionProvider {
         );
         const apiKey = await this.deps.secureVault.getSecret(AI_LABS_SECRET_KEYS.cloudLlmApiKey);
         if (!apiKey) return base;
-        const plan = await queryCloudLlmIntentPlan({
+        const cloudRes = await queryCloudLlmIntentPlanDetailed({
           vendor: labs.cloudLlmVendor,
           baseUrl: safeUrl,
           model: labs.cloudLlmModel,
@@ -84,11 +102,20 @@ export class LabsExtractionProvider implements ExtractionProvider {
           text: input.text,
           fetchImpl: this.deps.fetchImpl,
         });
-        if (!plan) return base;
+        if (!cloudRes.ok) {
+          this.lastCloudError = {
+            errorKind: cloudRes.errorKind,
+            ...(cloudRes.status !== undefined ? { status: cloudRes.status } : {}),
+            message: cloudRes.message,
+          };
+          this.deps.onCloudError?.(this.lastCloudError);
+          return base;
+        }
+        this.lastCloudError = null;
         return fuseStructuredIntentPlan({
           base,
           rawText: input.text,
-          plan,
+          plan: cloudRes.plan,
           now: input.now,
           savedPlaces: input.savedPlaces,
           origin: 'cloud-opt-in',

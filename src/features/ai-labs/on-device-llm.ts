@@ -1,5 +1,6 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
+import { atomicDownloadModelFile } from '../../adapters/native/model-download-manager';
 import { nativeModelGovernor } from '../../adapters/native/model-resource-governor';
 import {
   STRUCTURED_INTENT_JSON_SCHEMA,
@@ -15,6 +16,7 @@ export interface OnDeviceLlmModelSpec {
   readonly id: Exclude<OnDeviceLlmModelId, 'custom'>;
   readonly label: string;
   readonly sizeLabel: string;
+  readonly minValidFileBytes: number;
   readonly description: string;
   readonly filename: string;
   readonly url: string;
@@ -28,6 +30,7 @@ export const ON_DEVICE_LLM_MODELS: readonly OnDeviceLlmModelSpec[] = [
     id: 'qwen2.5-0.5b',
     label: 'Qwen 2.5 0.5B (Fastest)',
     sizeLabel: '395 MB',
+    minValidFileBytes: 300_000_000,
     description: 'Tiny, fast on-device intent engine for tasks, lists, reminders, and ideas.',
     filename: 'qwen2.5-0.5b-instruct-q4_k_m.gguf',
     url: 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf',
@@ -36,6 +39,7 @@ export const ON_DEVICE_LLM_MODELS: readonly OnDeviceLlmModelSpec[] = [
     id: 'gemma3-1b',
     label: 'Gemma 3 1B (Balanced)',
     sizeLabel: '720 MB',
+    minValidFileBytes: 550_000_000,
     description: 'Strong everyday understanding & multi-intent extraction on-device.',
     filename: 'gemma-3-1b-it-Q4_K_M.gguf',
     url: 'https://huggingface.co/bartowski/google_gemma-3-1b-it-GGUF/resolve/main/google_gemma-3-1b-it-Q4_K_M.gguf',
@@ -44,6 +48,7 @@ export const ON_DEVICE_LLM_MODELS: readonly OnDeviceLlmModelSpec[] = [
     id: 'qwen2.5-1.5b',
     label: 'Qwen 2.5 1.5B (Multilingual)',
     sizeLabel: '985 MB',
+    minValidFileBytes: 750_000_000,
     description: 'Best offline accuracy for casual speech & Hinglish; uses more RAM.',
     filename: 'qwen2.5-1.5b-instruct-q4_k_m.gguf',
     url: 'https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf',
@@ -130,10 +135,16 @@ export function isOnDeviceLlmRuntimeAvailable(): boolean {
   return loadLlamaRn() !== null;
 }
 
+function getModelMinValidBytes(id: OnDeviceLlmModelId): number {
+  if (id === 'custom') return 10_000_000;
+  const spec = ON_DEVICE_LLM_MODELS.find((m) => m.id === id) ?? ON_DEVICE_LLM_MODELS[0]!;
+  return spec.minValidFileBytes;
+}
+
 export function isLabsModelDownloaded(id: OnDeviceLlmModelId): boolean {
   try {
     const f = getModelFile(id);
-    return f.exists && (f.size ?? 0) > 10_000_000;
+    return f.exists && (f.size ?? 0) >= getModelMinValidBytes(id);
   } catch {
     return false;
   }
@@ -154,29 +165,35 @@ export async function downloadLabsModel(
         ? 'Custom GGUF model'
         : (ON_DEVICE_LLM_MODELS.find((m) => m.id === id) ?? ON_DEVICE_LLM_MODELS[0]!).label;
 
-    const target = getModelFile(id);
-    if (target.exists && (target.size ?? 0) > 10_000_000 && id !== 'custom') {
-      return { ok: true, message: `${label} is already ready offline.` };
-    }
-    if (target.exists) target.delete();
+    const dir = getLabsModelsDir();
+    const filename = getModelFilename(id);
+    const target = new File(dir, filename);
+    const part = new File(dir, `${filename}.part`);
 
-    await File.downloadFileAsync(url, target, {
-      idempotent: true,
-      onProgress: onProgress
-        ? ({ bytesWritten, totalBytes }) => {
-            if (totalBytes > 0) {
-              onProgress(Math.min(100, Math.round((bytesWritten / totalBytes) * 100)));
-            } else {
-              onProgress(null);
-            }
-          }
-        : undefined,
+    return await atomicDownloadModelFile({
+      key: `llm:${id}`,
+      label,
+      url,
+      target,
+      part,
+      minValidBytes: getModelMinValidBytes(id),
+      forceRedownload: id === 'custom',
+      onProgress,
+      downloadToFile: async (downloadUrl, dest, emitProgress) => {
+        await File.downloadFileAsync(downloadUrl, dest as File, {
+          idempotent: true,
+          onProgress: emitProgress
+            ? ({ bytesWritten, totalBytes }) => {
+                if (totalBytes > 0) {
+                  emitProgress(Math.min(100, Math.round((bytesWritten / totalBytes) * 100)));
+                } else {
+                  emitProgress(null);
+                }
+              }
+            : undefined,
+        });
+      },
     });
-    if (!target.exists || (target.size ?? 0) < 10_000_000) {
-      if (target.exists) target.delete();
-      return { ok: false, message: 'Download incomplete. Check Wi-Fi and URL.' };
-    }
-    return { ok: true, message: `${label} downloaded and ready offline.` };
   } catch (err) {
     return {
       ok: false,
@@ -188,7 +205,7 @@ export async function downloadLabsModel(
 let cachedCtx: LlamaContextLike | null = null;
 let cachedId: OnDeviceLlmModelId | null = null;
 
-async function releaseCachedLabsLlm(): Promise<void> {
+export async function releaseCachedLabsLlm(): Promise<void> {
   const ctx = cachedCtx;
   cachedCtx = null;
   cachedId = null;

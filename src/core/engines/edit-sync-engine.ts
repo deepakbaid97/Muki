@@ -81,6 +81,41 @@ function countListItems(text: string, allowInlineCommas: boolean): number {
   return nonEmptyLines.length;
 }
 
+function levenshteinDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  let prev = Array.from({ length: n + 1 }, (_, i) => i);
+  let curr = new Array<number>(n + 1).fill(0);
+  for (let i = 1; i <= m; i += 1) {
+    curr[0] = i;
+    for (let j = 1; j <= n; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + cost);
+    }
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[n]!;
+}
+
+/**
+ * Verifies that `from` -> `to` is a genuine spelling/casing fix rather than an
+ * unrelated word rewrite (e.g., "vitamen"->"Vitamin", "avacado"->"avocado" pass;
+ * "apples"->"bikes", "eggs"->"oats", "Buy"->"Sell" are rejected).
+ */
+function isSpellingOrCaseVariant(from: string, to: string): boolean {
+  const a = from.toLowerCase();
+  const b = to.toLowerCase();
+  if (a === b) return true; // pure capitalization fix
+  const maxLen = Math.max(a.length, b.length);
+  if (maxLen < 4) return false;
+  const dist = levenshteinDistance(a, b);
+  return dist <= 2 && 1 - dist / maxLen >= 0.55;
+}
+
 function isSafeAutoSubstitution(from: string, to: string): boolean {
   if (!from || !to || from === to) return false;
   if (from.length < 2 || to.length < 2) return false;
@@ -88,7 +123,43 @@ function isSafeAutoSubstitution(from: string, to: string): boolean {
   const toLower = to.toLowerCase();
   if (STOP_WORDS.has(fromLower) || STOP_WORDS.has(toLower)) return false;
   if (isTemporalOrNumericToken(from) || isTemporalOrNumericToken(to)) return false;
-  return true;
+  return isSpellingOrCaseVariant(from, to);
+}
+
+function computeWordLcsLength(a: readonly string[], b: readonly string[]): number {
+  if (a.length === 0 || b.length === 0) return 0;
+  if (a.length * b.length > 40_000) {
+    // Fallback bag-of-words overlap for very long notes
+    const counts = new Map<string, number>();
+    for (const w of a) counts.set(w, (counts.get(w) ?? 0) + 1);
+    let overlap = 0;
+    for (const w of b) {
+      const c = counts.get(w) ?? 0;
+      if (c > 0) {
+        overlap += 1;
+        counts.set(w, c - 1);
+      }
+    }
+    return overlap;
+  }
+  const m = a.length;
+  const n = b.length;
+  let prev = new Array<number>(n + 1).fill(0);
+  let curr = new Array<number>(n + 1).fill(0);
+  for (let i = m - 1; i >= 0; i -= 1) {
+    curr.fill(0);
+    for (let j = n - 1; j >= 0; j -= 1) {
+      if (a[i] === b[j]) {
+        curr[j] = prev[j + 1]! + 1;
+      } else {
+        curr[j] = Math.max(prev[j]!, curr[j + 1]!);
+      }
+    }
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[0]!;
 }
 
 /**
@@ -284,8 +355,8 @@ export function analyzeMemoryEdit(input: {
   // Tier 2 check 1: Category changed
   if (categoryChanged) {
     return {
-      substitutions: mergedSubs,
-      titleSync,
+      substitutions: [],
+      titleSync: contentChanged ? null : titleSync,
       shouldSuggestRegenerate: true,
       regenerateReason: 'category_changed',
       regeneratePrompt: 'Category changed — refresh tasks & reminders?',
@@ -297,8 +368,8 @@ export function analyzeMemoryEdit(input: {
   const nextTemporal = extractTemporalSignature(`${input.nextTitle} ${input.nextContent}`);
   if (prevTemporal.join('|') !== nextTemporal.join('|')) {
     return {
-      substitutions: mergedSubs,
-      titleSync,
+      substitutions: [],
+      titleSync: null,
       shouldSuggestRegenerate: true,
       regenerateReason: 'schedule_changed',
       regeneratePrompt: 'Schedule or timing changed — update reminders & tasks?',
@@ -314,24 +385,27 @@ export function analyzeMemoryEdit(input: {
       allowInlineCommas || prevItems >= 2 || nextItems >= 2;
     if (looksLikeList && prevItems !== nextItems) {
       return {
-        substitutions: mergedSubs,
-        titleSync,
+        substitutions: [],
+        titleSync: null,
         shouldSuggestRegenerate: true,
         regenerateReason: 'list_changed',
         regeneratePrompt: 'List items changed — update checklist & tasks?',
       };
     }
 
-    // Tier 2 check 4: Substantial content addition/removal
-    const prevWords = tokenizeWords(input.previousContent);
-    const nextWords = tokenizeWords(input.nextContent);
-    const wordDelta = Math.abs(nextWords.length - prevWords.length);
+    // Tier 2 check 4: Substantial content addition, removal, or equal-length rewrite
+    // (evaluated via true word LCS after discounting pure spelling/casing fixes)
+    const prevWords = tokenizeWords(input.previousContent).map((w) => w.toLowerCase());
+    const nextWords = tokenizeWords(input.nextContent).map((w) => w.toLowerCase());
+    const lcsLen = computeWordLcsLength(prevWords, nextWords);
+    const rawDiffWords = Math.max(prevWords.length - lcsLen, nextWords.length - lcsLen);
+    const semanticDiffWords = Math.max(0, rawDiffWords - contentSubs.length);
     const maxLen = Math.max(prevWords.length, nextWords.length, 1);
-    const changeRatio = wordDelta / maxLen;
-    if (wordDelta >= 3 && changeRatio >= 0.25) {
+    const changeRatio = semanticDiffWords / maxLen;
+    if (semanticDiffWords >= 3 && changeRatio >= 0.25) {
       return {
-        substitutions: mergedSubs,
-        titleSync,
+        substitutions: [],
+        titleSync: null,
         shouldSuggestRegenerate: true,
         regenerateReason: 'substantial_edit',
         regeneratePrompt: 'Note changed — refresh tasks & reminders?',

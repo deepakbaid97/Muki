@@ -2,12 +2,14 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 import { WhisperModelId } from '../../core/domain/types';
 import { NativeModelLeaseManager } from '../../core/ports/interfaces';
+import { atomicDownloadModelFile } from './model-download-manager';
 import { nativeModelGovernor } from './model-resource-governor';
 
 export interface WhisperModelSpec {
   readonly id: WhisperModelId;
   readonly label: string;
   readonly sizeLabel: string;
+  readonly minValidFileBytes: number;
   readonly description: string;
   readonly filename: string;
   readonly language: string;
@@ -23,6 +25,7 @@ export const WHISPER_MODELS: readonly WhisperModelSpec[] = [
     id: 'tiny.en',
     label: 'Tiny (English)',
     sizeLabel: '32 MB',
+    minValidFileBytes: 24_000_000,
     description: 'Fastest download & transcription for English notes.',
     filename: 'ggml-tiny.en-q5_1.bin',
     language: 'en',
@@ -32,6 +35,7 @@ export const WHISPER_MODELS: readonly WhisperModelSpec[] = [
     id: 'base',
     label: 'Base (Multilingual · Recommended)',
     sizeLabel: '60 MB',
+    minValidFileBytes: 45_000_000,
     description: 'Great balance for accents, proper nouns, and English/Hinglish.',
     filename: 'ggml-base-q5_1.bin',
     language: 'auto',
@@ -41,6 +45,7 @@ export const WHISPER_MODELS: readonly WhisperModelSpec[] = [
     id: 'small',
     label: 'Small (High Accuracy)',
     sizeLabel: '190 MB',
+    minValidFileBytes: 140_000_000,
     description: 'Best accuracy in noisy places & mixed languages; slower on CPU.',
     filename: 'ggml-small-q5_1.bin',
     language: 'auto',
@@ -107,8 +112,9 @@ export function isWhisperNativeAvailable(): boolean {
 
 export function isWhisperModelDownloaded(id: WhisperModelId): boolean {
   try {
+    const spec = getWhisperModelSpec(id);
     const f = getModelFile(id);
-    return f.exists && (f.size ?? 0) > 1_000_000;
+    return f.exists && (f.size ?? 0) >= spec.minValidFileBytes;
   } catch {
     return false;
   }
@@ -122,29 +128,31 @@ export async function downloadWhisperModel(
   try {
     const dir = getModelsDir();
     const target = new File(dir, spec.filename);
-    if (target.exists && (target.size ?? 0) > 1_000_000) {
-      return { ok: true, message: `${spec.label} is already ready offline.` };
-    }
-    if (target.exists) {
-      target.delete();
-    }
-    await File.downloadFileAsync(spec.url, target, {
-      idempotent: true,
-      onProgress: onProgress
-        ? ({ bytesWritten, totalBytes }) => {
-            if (totalBytes > 0) {
-              onProgress(Math.min(100, Math.round((bytesWritten / totalBytes) * 100)));
-            } else {
-              onProgress(null);
-            }
-          }
-        : undefined,
+    const part = new File(dir, `${spec.filename}.part`);
+    return await atomicDownloadModelFile({
+      key: `whisper:${id}`,
+      label: spec.label,
+      url: spec.url,
+      target,
+      part,
+      minValidBytes: spec.minValidFileBytes,
+      successMessage: `${spec.label} downloaded (${spec.sizeLabel}). Ready offline!`,
+      onProgress,
+      downloadToFile: async (downloadUrl, dest, emitProgress) => {
+        await File.downloadFileAsync(downloadUrl, dest as File, {
+          idempotent: true,
+          onProgress: emitProgress
+            ? ({ bytesWritten, totalBytes }) => {
+                if (totalBytes > 0) {
+                  emitProgress(Math.min(100, Math.round((bytesWritten / totalBytes) * 100)));
+                } else {
+                  emitProgress(null);
+                }
+              }
+            : undefined,
+        });
+      },
     });
-    if (!target.exists || (target.size ?? 0) < 1_000_000) {
-      if (target.exists) target.delete();
-      return { ok: false, message: 'Download was incomplete. Please check Wi-Fi and try again.' };
-    }
-    return { ok: true, message: `${spec.label} downloaded (${spec.sizeLabel}). Ready offline!` };
   } catch (err) {
     return {
       ok: false,

@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { AppState, Platform, useColorScheme } from 'react-native';
 import * as Linking from 'expo-linking';
 import * as Haptics from 'expo-haptics';
+import { getDeviceCapabilities } from '../../adapters/native/device-capabilities';
 import {
   acknowledgePendingOverlayCapture,
   drainPendingOverlayCaptures,
@@ -11,7 +12,17 @@ import {
   PendingOverlayCapture,
   subscribeFloatingOverlayEvents,
 } from '../../adapters/native/floating-overlay';
+import {
+  downloadEmbeddingModel,
+  isEmbeddingModelDownloaded,
+  isEmbeddingNativeAvailable,
+} from '../../adapters/native/on-device-embeddings';
 import { createMukiRuntime } from '../../adapters/native/runtime';
+import {
+  downloadWhisperModel,
+  isWhisperModelDownloaded,
+  isWhisperNativeAvailable,
+} from '../../adapters/native/whisper-on-device';
 import {
   AssistantMessage,
   CaptureModality,
@@ -30,8 +41,23 @@ import {
   WeeklyOverview,
 } from '../../core/domain/types';
 import { buildContextualStrings } from '../../core/engines/lexicon-engine';
+import {
+  LocalModelRecommendation,
+  recommendLocalModels,
+} from '../../core/engines/model-recommender';
 import { CaptureOutcome, MukiService, VoiceCaptureInput } from '../../core/usecases/muki-service';
+import {
+  OfflineModelPackController,
+  OfflinePackPlan,
+  OfflinePackSnapshot,
+  buildOfflinePackPlan,
+} from '../../core/usecases/offline-model-pack';
 import { shouldShowOnboarding } from '../../core/usecases/onboarding-flow';
+import {
+  downloadLabsModel,
+  isLabsModelDownloaded,
+  isOnDeviceLlmRuntimeAvailable,
+} from '../../features/ai-labs/on-device-llm';
 import { DARK_THEME, LIGHT_THEME, MukiTheme } from '../theme/tokens';
 
 export type ActiveTab = 'now' | 'vault' | 'week';
@@ -85,6 +111,10 @@ interface MukiContextValue {
   ) => Promise<CaptureOutcome>;
   readonly overlayState: FloatingOverlayState;
   readonly refreshOverlayState: () => Promise<FloatingOverlayState>;
+  readonly offlinePackRecommendation: LocalModelRecommendation;
+  readonly offlinePackPlan: OfflinePackPlan;
+  readonly offlinePackSnapshot: OfflinePackSnapshot;
+  readonly startOfflinePack: () => void;
   readonly refreshAll: () => Promise<void>;
 }
 
@@ -131,6 +161,8 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
   const [lexiconEntries, setLexiconEntries] = useState<readonly LexiconEntry[]>([]);
   const [suggestedRelations, setSuggestedRelations] = useState<readonly MemoryRelation[]>([]);
   const [privacySettings, setPrivacySettings] = useState<PrivacySettings>(DEFAULT_PRIVACY_SETTINGS);
+  const privacySettingsRef = useRef<PrivacySettings>(privacySettings);
+  privacySettingsRef.current = privacySettings;
   const [availableMinutes, setAvailableMinutes] = useState(180);
   const [dailyPlan, setDailyPlan] = useState<DailyPlanProposal | null>(null);
   const [weeklyOverview, setWeeklyOverview] = useState<WeeklyOverview | null>(null);
@@ -488,6 +520,73 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
     [lexiconEntries, people, projects, places]
   );
 
+  const refreshAllRef = useRef<() => Promise<void>>(refreshAll);
+  refreshAllRef.current = refreshAll;
+
+  const offlinePackRecommendation = useMemo(
+    () => recommendLocalModels(getDeviceCapabilities()),
+    []
+  );
+  const offlinePackPlan = useMemo(
+    () =>
+      buildOfflinePackPlan({
+        recommendation: offlinePackRecommendation,
+        nativeSupport: {
+          whisper: isWhisperNativeAvailable(),
+          embedding: isEmbeddingNativeAvailable(),
+          llm: isOnDeviceLlmRuntimeAvailable(),
+        },
+        downloaded: {
+          whisper: isWhisperModelDownloaded('base'),
+          embedding: isEmbeddingModelDownloaded('bge-small-en'),
+          llm: offlinePackRecommendation.recommendedLlmId
+            ? isLabsModelDownloaded(offlinePackRecommendation.recommendedLlmId)
+            : false,
+        },
+      }),
+    [offlinePackRecommendation]
+  );
+
+  const offlinePackControllerRef = useRef<OfflineModelPackController | null>(null);
+  if (!offlinePackControllerRef.current) {
+    const cur = privacySettingsRef.current;
+    const allActivated =
+      offlinePackPlan.items.length > 0 &&
+      offlinePackPlan.items.every((item) => {
+        if (item.id === 'whisper') return cur.voiceEngine === 'whisper-on-device';
+        if (item.id === 'embedding') return cur.semanticSearchModelId !== 'off';
+        return Boolean(cur.aiLabs?.enabled && cur.aiLabs.mode === 'on-device-llm');
+      });
+    offlinePackControllerRef.current = new OfflineModelPackController({
+      plan: offlinePackPlan,
+      allActivated,
+      getCurrentAiLabs: () => privacySettingsRef.current.aiLabs,
+      downloadWhisper: (onProgress) => downloadWhisperModel('base', onProgress),
+      downloadEmbedding: (onProgress) => downloadEmbeddingModel('bge-small-en', onProgress),
+      downloadLlm: (modelId, onProgress) => downloadLabsModel(modelId, undefined, onProgress),
+      updateSettings: async (patch) => {
+        await service.updatePrivacySettings(patch);
+        await refreshAllRef.current();
+      },
+      onBackfillSemanticIndex: () => {
+        service.backfillSemanticIndex().catch(() => {});
+      },
+      onSnapshotChange: (nextPack) => {
+        setOfflinePackSnapshot(nextPack);
+      },
+    });
+  }
+  const [offlinePackSnapshot, setOfflinePackSnapshot] = useState<OfflinePackSnapshot>(() =>
+    offlinePackControllerRef.current!.getSnapshot()
+  );
+
+  const startOfflinePack = useCallback(() => {
+    if (Platform.OS !== 'web') {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    }
+    void offlinePackControllerRef.current?.start().catch(() => {});
+  }, []);
+
   const value = useMemo<MukiContextValue>(
     () => ({
       ready,
@@ -533,6 +632,10 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       regenerateMemoryInBackground,
       overlayState,
       refreshOverlayState,
+      offlinePackRecommendation,
+      offlinePackPlan,
+      offlinePackSnapshot,
+      startOfflinePack,
       refreshAll,
     }),
     [
@@ -573,6 +676,10 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       regenerateMemoryInBackground,
       overlayState,
       refreshOverlayState,
+      offlinePackRecommendation,
+      offlinePackPlan,
+      offlinePackSnapshot,
+      startOfflinePack,
       refreshAll,
     ]
   );

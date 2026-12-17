@@ -8,6 +8,18 @@ export function formatLocalDateYmd(date: Date): string {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
+/**
+ * Returns true if a local YYYY-MM-DD task dueDate is strictly before today's local date.
+ * Avoids UTC skew from `new Date().toISOString().slice(0, 10)` near midnight in non-UTC zones.
+ */
+export function isDueDateOverdue(
+  dueDate: string | null | undefined,
+  now: Date = new Date()
+): boolean {
+  if (!dueDate) return false;
+  return dueDate.slice(0, 10) < formatLocalDateYmd(now);
+}
+
 export function formatLocalDateTimeIso(date: Date): string {
   return `${formatLocalDateYmd(date)}T${pad2(date.getHours())}:${pad2(date.getMinutes())}:00`;
 }

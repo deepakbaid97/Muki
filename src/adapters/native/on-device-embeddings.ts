@@ -7,6 +7,7 @@ import {
   NativeModelLeaseManager,
 } from '../../core/ports/interfaces';
 import { EMBEDDING_MODELS, getEmbeddingModelSpec } from './embedding-models';
+import { atomicDownloadModelFile } from './model-download-manager';
 import { nativeModelGovernor } from './model-resource-governor';
 
 export { EMBEDDING_MODELS, getEmbeddingModelSpec } from './embedding-models';
@@ -104,28 +105,31 @@ export async function downloadEmbeddingModel(
     cleanupLegacyModelFiles(id);
     const dir = getEmbeddingModelsDir();
     const target = new File(dir, spec.filename);
-    if (target.exists && (target.size ?? 0) >= spec.minValidFileBytes) {
-      return { ok: true, message: `${spec.label} is already ready offline.` };
-    }
-    if (target.exists) target.delete();
-
-    await File.downloadFileAsync(spec.url, target, {
-      idempotent: true,
-      onProgress: onProgress
-        ? ({ bytesWritten, totalBytes }) => {
-            if (totalBytes > 0) {
-              onProgress(Math.min(100, Math.round((bytesWritten / totalBytes) * 100)));
-            } else {
-              onProgress(null);
-            }
-          }
-        : undefined,
+    const part = new File(dir, `${spec.filename}.part`);
+    return await atomicDownloadModelFile({
+      key: `embedding:${id}`,
+      label: spec.label,
+      url: spec.url,
+      target,
+      part,
+      minValidBytes: spec.minValidFileBytes,
+      successMessage: `${spec.label} downloaded (${spec.sizeLabel}). Indexing notes…`,
+      onProgress,
+      downloadToFile: async (downloadUrl, dest, emitProgress) => {
+        await File.downloadFileAsync(downloadUrl, dest as File, {
+          idempotent: true,
+          onProgress: emitProgress
+            ? ({ bytesWritten, totalBytes }) => {
+                if (totalBytes > 0) {
+                  emitProgress(Math.min(100, Math.round((bytesWritten / totalBytes) * 100)));
+                } else {
+                  emitProgress(null);
+                }
+              }
+            : undefined,
+        });
+      },
     });
-    if (!target.exists || (target.size ?? 0) < spec.minValidFileBytes) {
-      if (target.exists) target.delete();
-      return { ok: false, message: 'Download was incomplete. Check Wi-Fi and try again.' };
-    }
-    return { ok: true, message: `${spec.label} downloaded (${spec.sizeLabel}). Indexing notes…` };
   } catch (err) {
     return {
       ok: false,

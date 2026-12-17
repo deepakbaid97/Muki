@@ -2,7 +2,7 @@ import React from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
-import { formatRecurrenceBadge } from '../../core/engines/recurrence-engine';
+import { formatRecurrenceBadge, isDueDateOverdue } from '../../core/engines/recurrence-engine';
 import { useMuki } from '../context/MukiContext';
 import { CARD_SHADOW } from '../theme/tokens';
 
@@ -60,10 +60,7 @@ export function NowScreen() {
   const openTasks = tasks.filter((t) => t.status === 'todo' || t.status === 'in_progress');
   const heroTask = heroRec?.task ?? openTasks[0] ?? null;
 
-  const isHeroOverdue =
-    heroTask?.dueDate !== null &&
-    heroTask?.dueDate !== undefined &&
-    heroTask.dueDate < new Date().toISOString().slice(0, 10);
+  const isHeroOverdue = isDueDateOverdue(heroTask?.dueDate);
 
   const heroEyebrow = heroTask
     ? isHeroOverdue

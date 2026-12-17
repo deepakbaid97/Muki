@@ -65,7 +65,7 @@ export const STRUCTURED_INTENT_JSON_SCHEMA = {
   properties: {
     title: { type: 'string' },
     category: { type: 'string', enum: [...MEMORY_CATEGORIES] },
-    summary: { type: 'string' },
+    summary: { type: ['string', 'null'] },
     tasks: {
       type: 'array',
       items: {
@@ -77,7 +77,7 @@ export const STRUCTURED_INTENT_JSON_SCHEMA = {
           whenPhrase: { type: ['string', 'null'] },
           person: { type: ['string', 'null'] },
         },
-        required: ['title'],
+        required: ['title', 'priority', 'whenPhrase', 'person'],
       },
     },
     reminders: {
@@ -90,7 +90,7 @@ export const STRUCTURED_INTENT_JSON_SCHEMA = {
           whenPhrase: { type: ['string', 'null'] },
           placePhrase: { type: ['string', 'null'] },
         },
-        required: ['title'],
+        required: ['title', 'whenPhrase', 'placePhrase'],
       },
     },
     lists: {
@@ -116,13 +116,23 @@ export const STRUCTURED_INTENT_JSON_SCHEMA = {
           person: { type: ['string', 'null'] },
           whenPhrase: { type: ['string', 'null'] },
         },
-        required: ['summary'],
+        required: ['summary', 'person', 'whenPhrase'],
       },
     },
     people: { type: 'array', items: { type: 'string' } },
     projects: { type: 'array', items: { type: 'string' } },
   },
-  required: ['title', 'category', 'tasks', 'reminders', 'lists'],
+  required: [
+    'title',
+    'category',
+    'summary',
+    'tasks',
+    'reminders',
+    'lists',
+    'commitments',
+    'people',
+    'projects',
+  ],
 } as const;
 
 function sanitizeRawPlanObject(raw: Record<string, unknown>): Record<string, unknown> {

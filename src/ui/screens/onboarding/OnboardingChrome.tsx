@@ -11,6 +11,7 @@ import { MukiTheme } from '../../theme/tokens';
 interface OnboardingTopBarProps {
   readonly theme: MukiTheme;
   readonly snapshot: OnboardingFlowSnapshot;
+  readonly hideSkip?: boolean;
   readonly onGoToStep: (idx: number) => void;
   readonly onSkip: () => void;
 }
@@ -18,15 +19,17 @@ interface OnboardingTopBarProps {
 export function OnboardingTopBar({
   theme,
   snapshot,
+  hideSkip: forceHideSkip = false,
   onGoToStep,
   onSkip,
 }: OnboardingTopBarProps) {
   const c = theme.colors;
   const f = theme.fonts;
   const hideSkip =
-    snapshot.stepId === 'first-thought' &&
-    snapshot.firstCapturePreview !== null &&
-    snapshot.firstCapturePreview.processingStatus === 'processed';
+    forceHideSkip ||
+    (snapshot.stepId === 'first-thought' &&
+      snapshot.firstCapturePreview !== null &&
+      snapshot.firstCapturePreview.processingStatus === 'processed');
 
   const visitedDashColor = theme.isDark
     ? 'rgba(123, 168, 184, 0.38)'

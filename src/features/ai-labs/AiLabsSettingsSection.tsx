@@ -21,6 +21,7 @@ import {
   eraseAllLabsModels,
   isLabsModelDownloaded,
   isOnDeviceLlmRuntimeAvailable,
+  releaseCachedLabsLlm,
 } from './on-device-llm';
 import { createAiLabsSecureVault } from './secure-vault';
 import { validateCustomGgufUrl } from './security-policy';
@@ -104,6 +105,14 @@ export function AiLabsSettingsSection({
     refreshKeyPresence();
   }, []);
 
+  useEffect(() => {
+    setCustomGgufDraft(labs.customGgufUrl);
+  }, [labs.customGgufUrl]);
+
+  useEffect(() => {
+    setCloudModelDraft(labs.cloudLlmModel);
+  }, [labs.cloudLlmModel]);
+
   const updateLabs = async (patch: Partial<AiLabsConfig>) => {
     const next: AiLabsConfig = { ...labs, ...patch };
     await onUpdatePrivacy({ aiLabs: next });
@@ -112,6 +121,7 @@ export function AiLabsSettingsSection({
   const handleSelectTab = async (tab: EngineTab) => {
     setStatusMsg(null);
     if (tab === 'builtin') {
+      await releaseCachedLabsLlm();
       await updateLabs({ enabled: false, mode: 'off' });
       return;
     }

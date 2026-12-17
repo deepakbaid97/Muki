@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Animated,
   BackHandler,
@@ -11,25 +11,7 @@ import {
 import { getRecordingPermissionsAsync } from 'expo-audio';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { getDeviceCapabilities } from '../../adapters/native/device-capabilities';
-import {
-  downloadEmbeddingModel,
-  isEmbeddingModelDownloaded,
-  isEmbeddingNativeAvailable,
-} from '../../adapters/native/on-device-embeddings';
-import {
-  downloadWhisperModel,
-  isWhisperModelDownloaded,
-  isWhisperNativeAvailable,
-} from '../../adapters/native/whisper-on-device';
-import { PrivacySettings } from '../../core/domain/types';
-import { recommendLocalModels } from '../../core/engines/model-recommender';
-import {
-  OfflineModelPackController,
-  OfflinePackSnapshot,
-  buildOfflinePackPlan,
-  evaluateOnboardingStepGate,
-} from '../../core/usecases/offline-model-pack';
+import { evaluateOnboardingStepGate } from '../../core/usecases/offline-model-pack';
 import {
   ONBOARDING_STEPS,
   OnboardingExitReason,
@@ -37,11 +19,6 @@ import {
   OnboardingFlowSnapshot,
   buildFirstCapturePreview,
 } from '../../core/usecases/onboarding-flow';
-import {
-  downloadLabsModel,
-  isLabsModelDownloaded,
-  isOnDeviceLlmRuntimeAvailable,
-} from '../../features/ai-labs/on-device-llm';
 import { useMuki } from '../context/MukiContext';
 import { FirstThoughtStep } from './onboarding/FirstThoughtStep';
 import { OfflineEngineStep } from './onboarding/OfflineEngineStep';
@@ -65,6 +42,10 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
     commitments,
     overlayState,
     refreshOverlayState,
+    offlinePackRecommendation: recommendation,
+    offlinePackPlan: packPlan,
+    offlinePackSnapshot: packSnapshot,
+    startOfflinePack: handleStartOfflinePack,
     openCapture,
     refreshAll,
     showToast,
@@ -101,58 +82,6 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
     getRecordingPermissionsAsync()
       .then((res) => setMicGranted(Boolean(res.granted)))
       .catch(() => {});
-  }, []);
-
-  const recommendation = useMemo(() => recommendLocalModels(getDeviceCapabilities()), []);
-  const packPlan = useMemo(
-    () =>
-      buildOfflinePackPlan({
-        recommendation,
-        nativeSupport: {
-          whisper: isWhisperNativeAvailable(),
-          embedding: isEmbeddingNativeAvailable(),
-          llm: isOnDeviceLlmRuntimeAvailable(),
-        },
-        downloaded: {
-          whisper: isWhisperModelDownloaded('base'),
-          embedding: isEmbeddingModelDownloaded('bge-small-en'),
-          llm: recommendation.recommendedLlmId
-            ? isLabsModelDownloaded(recommendation.recommendedLlmId)
-            : false,
-        },
-      }),
-    [recommendation]
-  );
-
-  const packControllerRef = useRef<OfflineModelPackController | null>(null);
-  if (!packControllerRef.current) {
-    packControllerRef.current = new OfflineModelPackController({
-      plan: packPlan,
-      downloadWhisper: (onProgress) => downloadWhisperModel('base', onProgress),
-      downloadEmbedding: (onProgress) => downloadEmbeddingModel('bge-small-en', onProgress),
-      downloadLlm: (modelId, onProgress) =>
-        downloadLabsModel(modelId, undefined, onProgress),
-      updateSettings: async (patch) => {
-        await service.updatePrivacySettings(patch);
-        await refreshAll();
-      },
-      onBackfillSemanticIndex: () => {
-        service.backfillSemanticIndex().catch(() => {});
-      },
-      onSnapshotChange: (nextPack) => {
-        setPackSnapshot(nextPack);
-      },
-    });
-  }
-  const [packSnapshot, setPackSnapshot] = useState<OfflinePackSnapshot>(() =>
-    packControllerRef.current!.getSnapshot()
-  );
-
-  const handleStartOfflinePack = useCallback(() => {
-    if (Platform.OS !== 'web') {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    }
-    void packControllerRef.current?.start();
   }, []);
 
   const stepGate = evaluateOnboardingStepGate({
@@ -280,16 +209,9 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
     [controller]
   );
 
-  const handleContinueByTyping = useCallback(() => {
-    const nextSnap = controller.goTo('first-thought');
-    setSnapshot(nextSnap);
-    animateStepChange(1);
-    openCapture('text');
-  }, [animateStepChange, controller, openCapture]);
-
   const handleEditCapturedTitle = useCallback(
     async (memoryId: string, nextTitle: string) => {
-      await service.editMemory(memoryId, { title: nextTitle });
+      await service.renameMemoryPrimaryHeadline(memoryId, nextTitle);
       await refreshAll();
       showToast('Updated your first memory');
     },
@@ -388,14 +310,6 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
     }
   }, [memories, tasks, reminders, commitments, controller]);
 
-  const handleUpdateSettings = useCallback(
-    async (patch: Partial<PrivacySettings>) => {
-      await service.updatePrivacySettings(patch);
-      await refreshAll();
-    },
-    [service, refreshAll]
-  );
-
   const ringColor = theme.isDark
     ? 'rgba(139, 184, 199, 0.16)'
     : 'rgba(35, 76, 90, 0.11)';
@@ -415,6 +329,7 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
         <OnboardingTopBar
           theme={theme}
           snapshot={snapshot}
+          hideSkip={!stepGate.canContinue}
           onGoToStep={handleGoToStep}
           onSkip={() => handleComplete('skipped')}
         />
@@ -447,7 +362,6 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
                 overlayState={overlayState}
                 refreshOverlayState={refreshOverlayState}
                 onMicGrantedChange={setMicGranted}
-                onContinueByTyping={handleContinueByTyping}
                 showToast={showToast}
               />
             )}

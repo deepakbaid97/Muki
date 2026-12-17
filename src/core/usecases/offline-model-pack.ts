@@ -1,4 +1,4 @@
-import { DEFAULT_AI_LABS_CONFIG } from '../../features/ai-labs/types';
+import { AiLabsConfig, DEFAULT_AI_LABS_CONFIG } from '../../features/ai-labs/types';
 import type { PrivacySettings } from '../domain/types';
 import type {
   LocalModelRecommendation,
@@ -179,6 +179,9 @@ export interface OfflineModelPackDeps {
     onProgress: (pct: number | null) => void
   ) => Promise<{ ok: boolean; message: string }>;
   readonly updateSettings: (patch: Partial<PrivacySettings>) => Promise<void>;
+  readonly getCurrentAiLabs?: () => AiLabsConfig | undefined;
+  /** True only when all downloaded models are also already active in PrivacySettings */
+  readonly allActivated?: boolean;
   readonly onBackfillSemanticIndex?: () => void;
   readonly onSnapshotChange?: (snapshot: OfflinePackSnapshot) => void;
 }
@@ -192,6 +195,8 @@ export class OfflineModelPackController {
   private state: OfflinePackState;
   private started: boolean;
   private itemStatuses: Record<OfflinePackItemId, OfflinePackItemStatus>;
+  private downloadedIds = new Set<OfflinePackItemId>();
+  private activatedIds = new Set<OfflinePackItemId>();
   private currentItemId: OfflinePackItemId | null = null;
   private currentPercent: number | null = null;
   private statusMessage: string | null = null;
@@ -199,19 +204,25 @@ export class OfflineModelPackController {
   private runPromise: Promise<OfflinePackSnapshot> | null = null;
 
   constructor(private readonly deps: OfflineModelPackDeps) {
-    const allDone = deps.plan.allDownloaded;
-    this.state = allDone ? 'completed' : 'idle';
-    this.started = allDone;
+    const allDownloaded = deps.plan.allDownloaded;
+    const isFullyReady = allDownloaded && Boolean(deps.allActivated);
+    this.state = isFullyReady ? 'completed' : 'idle';
+    this.started = isFullyReady;
     this.itemStatuses = {
-      whisper: deps.plan.items.find((i) => i.id === 'whisper')?.alreadyDownloaded
-        ? 'done'
-        : 'pending',
-      embedding: deps.plan.items.find((i) => i.id === 'embedding')?.alreadyDownloaded
-        ? 'done'
-        : 'pending',
-      llm: deps.plan.items.find((i) => i.id === 'llm')?.alreadyDownloaded ? 'done' : 'pending',
+      whisper: 'pending',
+      embedding: 'pending',
+      llm: 'pending',
     };
-    if (allDone) {
+    for (const item of deps.plan.items) {
+      if (item.alreadyDownloaded) {
+        this.downloadedIds.add(item.id);
+        if (isFullyReady) {
+          this.activatedIds.add(item.id);
+          this.itemStatuses[item.id] = 'done';
+        }
+      }
+    }
+    if (isFullyReady) {
       this.statusMessage = 'All offline models are ready on your phone.';
     }
   }
@@ -285,69 +296,88 @@ export class OfflineModelPackController {
       let hadFailure = false;
       const items = this.deps.plan.items;
 
-      for (let idx = 0; idx < items.length; idx += 1) {
-        const item = items[idx]!;
-        if (this.itemStatuses[item.id] === 'done') {
-          await this.activateItem(item);
-          continue;
-        }
-
-        this.currentItemId = item.id;
-        this.currentPercent = 0;
-        this.itemStatuses[item.id] = 'downloading';
-        this.statusMessage = `Step ${idx + 1} of ${items.length} · ${item.label}…`;
-        this.emit();
-
-        const onProgress = (pct: number | null) => {
-          this.currentPercent = pct;
-          this.statusMessage =
-            pct !== null
-              ? `Step ${idx + 1} of ${items.length} · ${item.label} (${pct}%)`
-              : `Step ${idx + 1} of ${items.length} · ${item.label}…`;
-          this.emit();
-        };
-
-        let res: { ok: boolean; message: string };
-        try {
-          if (item.id === 'whisper') {
-            res = await this.deps.downloadWhisper(onProgress);
-          } else if (item.id === 'embedding') {
-            res = await this.deps.downloadEmbedding(onProgress);
-          } else {
-            res = await this.deps.downloadLlm(
-              item.modelId as RecommendedLlmModelId,
-              onProgress
-            );
+      try {
+        for (let idx = 0; idx < items.length; idx += 1) {
+          const item = items[idx]!;
+          if (this.itemStatuses[item.id] === 'done' && this.activatedIds.has(item.id)) {
+            continue;
           }
-        } catch (err) {
-          res = {
-            ok: false,
-            message: err instanceof Error ? err.message : `Failed to download ${item.label}`,
-          };
-        }
 
-        if (res.ok) {
-          this.itemStatuses[item.id] = 'done';
-          this.currentPercent = 100;
-          await this.activateItem(item);
+          this.currentItemId = item.id;
+
+          // Step A: Download if not already present on disk
+          if (!this.downloadedIds.has(item.id)) {
+            this.currentPercent = 0;
+            this.itemStatuses[item.id] = 'downloading';
+            this.statusMessage = `Step ${idx + 1} of ${items.length} · ${item.label}…`;
+            this.emit();
+
+            const onProgress = (pct: number | null) => {
+              this.currentPercent = pct;
+              this.statusMessage =
+                pct !== null
+                  ? `Step ${idx + 1} of ${items.length} · ${item.label} (${pct}%)`
+                  : `Step ${idx + 1} of ${items.length} · ${item.label}…`;
+              this.emit();
+            };
+
+            let res: { ok: boolean; message: string };
+            try {
+              if (item.id === 'whisper') {
+                res = await this.deps.downloadWhisper(onProgress);
+              } else if (item.id === 'embedding') {
+                res = await this.deps.downloadEmbedding(onProgress);
+              } else {
+                res = await this.deps.downloadLlm(
+                  item.modelId as RecommendedLlmModelId,
+                  onProgress
+                );
+              }
+            } catch (err) {
+              res = {
+                ok: false,
+                message: err instanceof Error ? err.message : `Failed to download ${item.label}`,
+              };
+            }
+
+            if (!res.ok) {
+              hadFailure = true;
+              this.itemStatuses[item.id] = 'failed';
+              this.errorMessage = res.message;
+              this.emit();
+              continue;
+            }
+
+            this.downloadedIds.add(item.id);
+            this.currentPercent = 100;
+          }
+
+          // Step B: Activate in settings (isolated try/catch so activation failures never deadlock
+          // the controller or force re-downloading an already-downloaded model on retry)
+          try {
+            await this.activateItem(item);
+            this.activatedIds.add(item.id);
+            this.itemStatuses[item.id] = 'done';
+          } catch (err) {
+            hadFailure = true;
+            this.itemStatuses[item.id] = 'failed';
+            this.errorMessage =
+              err instanceof Error ? err.message : `Failed to activate ${item.label}`;
+          }
+          this.emit();
+        }
+      } finally {
+        this.currentItemId = null;
+        this.currentPercent = null;
+        if (hadFailure) {
+          this.state = 'partial_error';
+          this.statusMessage = 'Some models could not finish — tap Retry anytime.';
         } else {
-          hadFailure = true;
-          this.itemStatuses[item.id] = 'failed';
-          this.errorMessage = res.message;
+          this.state = 'completed';
+          this.statusMessage = 'All offline models downloaded & active.';
         }
-        this.emit();
+        this.runPromise = null;
       }
-
-      this.currentItemId = null;
-      this.currentPercent = null;
-      if (hadFailure) {
-        this.state = 'partial_error';
-        this.statusMessage = 'Some models could not download — tap Retry anytime.';
-      } else {
-        this.state = 'completed';
-        this.statusMessage = 'All offline models downloaded & active.';
-      }
-      this.runPromise = null;
       return this.emit();
     })();
 
@@ -367,9 +397,11 @@ export class OfflineModelPackController {
       });
       this.deps.onBackfillSemanticIndex?.();
     } else if (item.id === 'llm') {
+      const existing = this.deps.getCurrentAiLabs?.();
       await this.deps.updateSettings({
         aiLabs: {
           ...DEFAULT_AI_LABS_CONFIG,
+          ...(existing ?? {}),
           enabled: true,
           mode: 'on-device-llm',
           onDeviceModelId: item.modelId as RecommendedLlmModelId,

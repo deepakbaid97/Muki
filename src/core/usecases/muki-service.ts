@@ -480,7 +480,12 @@ export class MukiService {
   private async clearDerivedArtifactsForRegeneration(
     memoryId: string,
     includeDemo: boolean
-  ): Promise<void> {
+  ): Promise<{
+    readonly tasks: readonly TaskItem[];
+    readonly reminders: readonly ReminderItem[];
+    readonly commitments: readonly CommitmentRecord[];
+    readonly relations: readonly MemoryRelation[];
+  }> {
     const [allTasks, allReminders, allCommitments, memRelations] = await Promise.all([
       this.deps.repo.listTasks({ includeDemo }),
       this.deps.repo.listReminders({ includeDemo }),
@@ -488,14 +493,21 @@ export class MukiService {
       this.deps.repo.listRelationsForMemory(memoryId),
     ]);
 
+    const removedTasks: TaskItem[] = [];
+    const removedReminders: ReminderItem[] = [];
+    const removedCommitments: CommitmentRecord[] = [];
+    const removedRelations: MemoryRelation[] = [];
+
     for (const task of allTasks) {
       if (task.sourceMemoryId === memoryId && task.status !== 'completed') {
+        removedTasks.push(task);
         await this.deps.repo.deleteTask(task.id);
       }
     }
 
     for (const rem of allReminders) {
       if (rem.sourceMemoryId === memoryId && rem.status !== 'completed') {
+        removedReminders.push(rem);
         if (rem.triggerType === 'time') {
           await this.deps.notifications.cancelReminder(rem.id);
         } else if (rem.triggerType === 'location') {
@@ -507,15 +519,24 @@ export class MukiService {
 
     for (const cmt of allCommitments) {
       if (cmt.sourceMemoryId === memoryId && cmt.status === 'open') {
+        removedCommitments.push(cmt);
         await this.deps.repo.deleteCommitment(cmt.id);
       }
     }
 
     for (const rel of memRelations) {
       if (rel.status === 'suggested') {
+        removedRelations.push(rel);
         await this.deps.repo.deleteRelation(rel.id);
       }
     }
+
+    return {
+      tasks: removedTasks,
+      reminders: removedReminders,
+      commitments: removedCommitments,
+      relations: removedRelations,
+    };
   }
 
   private async processMemory(
@@ -544,6 +565,16 @@ export class MukiService {
     const shouldTranscribe = isRegenerate
       ? options?.retranscribe !== false && canRetranscribeAudio
       : workingMemory.modality === 'voice' && workingMemory.content.trim().length === 0;
+
+    let regenBackup: {
+      readonly tasks: readonly TaskItem[];
+      readonly reminders: readonly ReminderItem[];
+      readonly commitments: readonly CommitmentRecord[];
+      readonly relations: readonly MemoryRelation[];
+    } | null = null;
+    const newlyPersistedTaskIds: string[] = [];
+    const newlyPersistedReminderIds: string[] = [];
+    const newlyPersistedCommitmentIds: string[] = [];
 
     try {
       if (isRegenerate) {
@@ -656,7 +687,7 @@ export class MukiService {
 
       // Only replace previous derived artifacts AFTER transcription & extraction succeed
       if (isRegenerate) {
-        await this.clearDerivedArtifactsForRegeneration(
+        regenBackup = await this.clearDerivedArtifactsForRegeneration(
           workingMemory.id,
           workingMemory.isDemoData
         );
@@ -1009,6 +1040,7 @@ export class MukiService {
           isDemoData: workingMemory.isDemoData,
         };
         await this.deps.repo.saveTask(task);
+        newlyPersistedTaskIds.push(task.id);
         createdTasks.push(task);
       }
 
@@ -1068,11 +1100,13 @@ export class MukiService {
         if (reminder.status === 'active') {
           if (reminder.triggerType === 'time' && reminder.triggerAt) {
             await this.deps.repo.saveReminder(reminder);
+            newlyPersistedReminderIds.push(reminder.id);
             await this.deps.notifications.scheduleReminder(reminder);
           } else if (reminder.triggerType === 'location' && matchedPlace) {
             try {
               await this.deps.geofences.registerPlaceReminder(reminder, matchedPlace);
               await this.deps.repo.saveReminder(reminder);
+              newlyPersistedReminderIds.push(reminder.id);
             } catch (err) {
               reminder = {
                 ...reminder,
@@ -1083,12 +1117,15 @@ export class MukiService {
                     : 'Could not register location reminder on this device.',
               };
               await this.deps.repo.saveReminder(reminder);
+              newlyPersistedReminderIds.push(reminder.id);
             }
           } else {
             await this.deps.repo.saveReminder(reminder);
+            newlyPersistedReminderIds.push(reminder.id);
           }
         } else {
           await this.deps.repo.saveReminder(reminder);
+          newlyPersistedReminderIds.push(reminder.id);
         }
         createdReminders.push(reminder);
       }
@@ -1110,6 +1147,7 @@ export class MukiService {
           isDemoData: workingMemory.isDemoData,
         };
         await this.deps.repo.saveCommitment(commitment);
+        newlyPersistedCommitmentIds.push(commitment.id);
         createdCommitments.push(commitment);
       }
 
@@ -1179,9 +1217,41 @@ export class MukiService {
         suggestedRelations,
       };
     } catch (err) {
-      // If an explicit regeneration fails on a memory that already had a valid transcript,
-      // restore the previous memory untouched so the user never loses existing work.
+      // If an explicit regeneration fails after clearing prior derived entities, roll back
+      // partially written items AND restore the prior open tasks/reminders/commitments/relations.
       if (isRegenerate && previousMemory.content.trim().length > 0) {
+        for (const remId of newlyPersistedReminderIds) {
+          await this.deps.notifications.cancelReminder(remId).catch(() => {});
+          await this.deps.geofences.unregisterPlaceReminder(remId).catch(() => {});
+          await this.deps.repo.deleteReminder(remId).catch(() => {});
+        }
+        for (const taskId of newlyPersistedTaskIds) {
+          await this.deps.repo.deleteTask(taskId).catch(() => {});
+        }
+        for (const cmtId of newlyPersistedCommitmentIds) {
+          await this.deps.repo.deleteCommitment(cmtId).catch(() => {});
+        }
+        if (regenBackup) {
+          for (const oldTask of regenBackup.tasks) {
+            await this.deps.repo.saveTask(oldTask).catch(() => {});
+          }
+          for (const oldRem of regenBackup.reminders) {
+            await this.deps.repo.saveReminder(oldRem).catch(() => {});
+            if (
+              oldRem.triggerType === 'time' &&
+              oldRem.triggerAt &&
+              (oldRem.status === 'active' || oldRem.status === 'snoozed')
+            ) {
+              await this.deps.notifications.scheduleReminder(oldRem).catch(() => {});
+            }
+          }
+          for (const oldCmt of regenBackup.commitments) {
+            await this.deps.repo.saveCommitment(oldCmt).catch(() => {});
+          }
+          for (const oldRel of regenBackup.relations) {
+            await this.deps.repo.saveRelation(oldRel).catch(() => {});
+          }
+        }
         await this.deps.repo.saveMemory(previousMemory);
         throw err;
       }
@@ -1263,6 +1333,83 @@ export class MukiService {
   ): Promise<Memory> {
     const outcome = await this.editMemoryWithLearning(memoryId, patch);
     return outcome.memory;
+  }
+
+  /**
+   * Renames a memory AND its primary derived task/reminder/schedule-widget headline
+   * (e.g., inline confirmation edit on Onboarding Screen 5 where the displayed headline
+   * may come from `primaryReminderTitle` or `primaryTaskTitle` while `memory.title` is
+   * a distinct LLM-generated summary title).
+   */
+  async renameMemoryPrimaryHeadline(memoryId: string, nextTitle: string): Promise<Memory> {
+    const cleanTitle = nextTitle.trim();
+    if (!cleanTitle) {
+      const existing = await this.deps.repo.getMemory(memoryId);
+      if (!existing) throw new NotFoundError('Memory', memoryId);
+      return existing;
+    }
+
+    const updatedMemory = await this.editMemory(memoryId, { title: cleanTitle });
+    const nowIso = this.deps.clock.nowIso();
+
+    const [allTasks, allReminders] = await Promise.all([
+      this.deps.repo.listTasks({ includeDemo: updatedMemory.isDemoData }),
+      this.deps.repo.listReminders({ includeDemo: updatedMemory.isDemoData }),
+    ]);
+
+    const linkedTasks = allTasks.filter(
+      (t) => t.sourceMemoryId === memoryId && t.status !== 'cancelled'
+    );
+    const linkedReminders = allReminders.filter(
+      (r) => r.sourceMemoryId === memoryId && r.status !== 'dismissed'
+    );
+
+    if (linkedTasks.length === 1 && linkedTasks[0]!.title !== cleanTitle) {
+      await this.deps.repo.saveTask({
+        ...linkedTasks[0]!,
+        title: cleanTitle,
+        updatedAt: nowIso,
+      });
+    }
+
+    if (linkedReminders.length === 1 && linkedReminders[0]!.title !== cleanTitle) {
+      const nextRem: ReminderItem = {
+        ...linkedReminders[0]!,
+        title: cleanTitle,
+        updatedAt: nowIso,
+      };
+      await this.deps.repo.saveReminder(nextRem);
+      if (
+        nextRem.triggerType === 'time' &&
+        (nextRem.status === 'active' || nextRem.status === 'snoozed')
+      ) {
+        await this.deps.notifications.scheduleReminder(nextRem);
+      }
+      await this.syncScheduleWidgetsForReminder(nextRem);
+    }
+
+    const latest = await this.deps.repo.getMemory(memoryId);
+    if (latest?.widgets && latest.widgets.length > 0) {
+      let widgetChanged = false;
+      const scheduleWidgets = latest.widgets.filter((w) => w.type === 'schedule' && !w.dismissed);
+      const nextWidgets =
+        scheduleWidgets.length === 1
+          ? latest.widgets.map((w) => {
+              if (w.id === scheduleWidgets[0]!.id && w.type === 'schedule' && w.data.label !== cleanTitle) {
+                widgetChanged = true;
+                return { ...w, data: { ...w.data, label: cleanTitle }, updatedAt: nowIso };
+              }
+              return w;
+            })
+          : latest.widgets;
+      if (widgetChanged) {
+        const finalMem: Memory = { ...latest, widgets: nextWidgets, updatedAt: nowIso };
+        await this.deps.repo.saveMemory(finalMem);
+        return finalMem;
+      }
+    }
+
+    return latest ?? updatedMemory;
   }
 
   /**

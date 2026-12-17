@@ -59,6 +59,8 @@ export async function deleteLabsModel(): Promise<void> {}
 
 export async function eraseAllLabsModels(): Promise<void> {}
 
+export async function releaseCachedLabsLlm(): Promise<void> {}
+
 export async function classifyWithOnDeviceLlm(): Promise<StructuredIntentPlan | null> {
   return null;
 }

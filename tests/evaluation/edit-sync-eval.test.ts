@@ -217,6 +217,16 @@ const TIER2_STRUCTURAL_EDIT_CASES: readonly Tier2EvalCase[] = [
     nextCategory: 'task',
     expectedReason: 'substantial_edit',
   },
+  {
+    id: 't2_10_equal_length_full_rewrite',
+    previousTitle: 'Grocery run',
+    nextTitle: 'Grocery run',
+    previousContent: 'Buy milk and eggs from the corner grocery store',
+    nextContent: 'Submit quarterly tax documents to the accounting firm',
+    previousCategory: 'task',
+    nextCategory: 'task',
+    expectedReason: 'substantial_edit',
+  },
 ];
 
 describe('Evaluation Suite: Two-Tier Memory Edit Sync (17 Precision & Recall Cases)', () => {

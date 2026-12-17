@@ -127,10 +127,16 @@ export function fuseStructuredIntentPlan(input: FuseStructuredIntentInput): Extr
   const projects = Array.from(new Set([...base.projects, ...grounded.projects])).slice(0, 15);
 
   // 1. Fuse tasks with entity-aware deduplication + cleaner title upgrades.
-  //    Drop noisy meta-framing baseline clauses whenever grounded tasks exist.
-  const mergedTasks: ExtractedTaskDraft[] = base.tasks
-    .filter((t) => !isMetaTaskFramingClause(t.title))
-    .map((t) => ({ ...t }));
+  //    Drop noisy meta-framing baseline clauses and preserve an old->new index map
+  //    so baseline reminder `linkedTaskIndex` references never drift.
+  const mergedTasks: ExtractedTaskDraft[] = [];
+  const oldTaskIdxToNew = new Map<number, number>();
+  for (let oldIdx = 0; oldIdx < base.tasks.length; oldIdx += 1) {
+    const t = base.tasks[oldIdx]!;
+    if (isMetaTaskFramingClause(t.title)) continue;
+    oldTaskIdxToNew.set(oldIdx, mergedTasks.length);
+    mergedTasks.push({ ...t });
+  }
   for (const llmTask of grounded.tasks) {
     const existingIdx = mergedTasks.findIndex(
       (bt) =>
@@ -164,7 +170,17 @@ export function fuseStructuredIntentPlan(input: FuseStructuredIntentInput): Extr
   }
 
   // 2. Fuse reminders with deduplication + preserving deterministic triggerAt/recurrence
-  const mergedReminders: ExtractedReminderDraft[] = base.reminders.map((r) => ({ ...r }));
+  const mergedReminders: ExtractedReminderDraft[] = base.reminders.map((r) => {
+    const remappedIdx =
+      typeof r.linkedTaskIndex === 'number'
+        ? oldTaskIdxToNew.get(r.linkedTaskIndex)
+        : undefined;
+    const next: ExtractedReminderDraft = {
+      ...r,
+      ...(remappedIdx !== undefined ? { linkedTaskIndex: remappedIdx } : { linkedTaskIndex: undefined }),
+    };
+    return next;
+  });
   for (const llmRem of grounded.reminders) {
     const existingIdx = mergedReminders.findIndex(
       (br) =>
@@ -187,6 +203,23 @@ export function fuseStructuredIntentPlan(input: FuseStructuredIntentInput): Extr
       };
     } else {
       mergedReminders.push(llmRem);
+    }
+  }
+
+  // Ensure every fused reminder without an explicit linkedTaskIndex associates with
+  // its matching fused task (even when LLM phrased reminder & task slightly differently)
+  for (let i = 0; i < mergedReminders.length; i += 1) {
+    const rem = mergedReminders[i]!;
+    if (
+      typeof rem.linkedTaskIndex === 'number' &&
+      rem.linkedTaskIndex >= 0 &&
+      rem.linkedTaskIndex < mergedTasks.length
+    ) {
+      continue;
+    }
+    const matchedTaskIdx = mergedTasks.findIndex((t) => titlesOverlap(t.title, rem.title));
+    if (matchedTaskIdx >= 0) {
+      mergedReminders[i] = { ...rem, linkedTaskIndex: matchedTaskIdx };
     }
   }
 

@@ -11,14 +11,15 @@
  */
 
 const REPAIR_CUE =
-  '(?:no\\s+wait|wait\\s+no|no\\s*,?\\s*no|nahi\\s+wait|actually|sorry|i\\s+mean|scratch\\s+that|never\\s?mind|forget\\s+that|wait)';
+  '(?:actually\\s+no|no\\s+wait|wait\\s+no|no\\s*,?\\s*no|nahi\\s+wait|actually|sorry|i\\s+mean|scratch\\s+that|never\\s?mind|forget\\s+that|wait)';
 
 const REPAIR_LEADIN =
   '(?:(?:make\\s+(?:it|that)|let\'?s\\s+(?:do|make\\s+it)|change\\s+(?:it|that)\\s+to|set\\s+(?:it|that)\\s+to|do\\s+it|do)\\s+)?';
 
 const SEP = '[\\s,.;:\\-—–…]*';
 
-const CLOCK_TIME_CORE = '\\d{1,2}(?::\\d{2})?\\s*(?:am|pm)|\\d{1,2}:\\d{2}';
+const CLOCK_TIME_CORE =
+  '\\d{1,2}(?:[:.]\\d{2})?\\s*(?:a\\.?m\\.?|p\\.?m\\.?)|\\d{1,2}[:.]\\d{2}';
 const DAY_WORD_CORE =
   'today|tomorrow|tonight|sunday|monday|tuesday|wednesday|thursday|friday|saturday';
 const DURATION_CORE =
@@ -27,8 +28,9 @@ const DURATION_CORE =
 // Rule A: Clock-time self-correction
 // e.g. "at 6 am... no wait, make it 4 pm" -> "at 4 pm"
 //      "9 am, actually 10:30 am" -> "10:30 am"
+//      "at 4.15 a.m. actually no at 7.30 p.m." -> "at 7.30 p.m."
 const CLOCK_TIME_REPAIR_RE = new RegExp(
-  `\\b(at\\s+)?(?:${CLOCK_TIME_CORE})\\b${SEP}\\b${REPAIR_CUE}\\b${SEP}${REPAIR_LEADIN}(at\\s+)?(${CLOCK_TIME_CORE})\\b`,
+  `\\b(at\\s+)?(?:${CLOCK_TIME_CORE})(?=[\\s,.;:!?]|$)${SEP}\\b${REPAIR_CUE}\\b${SEP}${REPAIR_LEADIN}(at\\s+)?(${CLOCK_TIME_CORE})(?=[\\s,.;:!?]|$)`,
   'gi'
 );
 
@@ -44,7 +46,7 @@ const DURATION_REPAIR_RE = new RegExp(
 //      "tomorrow at 5 pm, no wait, Friday at 6 pm" -> "Friday at 6 pm"
 //      "every Monday, sorry every Tuesday" -> "every Tuesday"
 const DAY_REPAIR_RE = new RegExp(
-  `\\b(on\\s+|by\\s+|every\\s+)?(?:${DAY_WORD_CORE})(?:\\s+(?:at\\s+)?(?:${CLOCK_TIME_CORE}))?\\b${SEP}\\b${REPAIR_CUE}\\b${SEP}${REPAIR_LEADIN}(on\\s+|by\\s+|every\\s+)?((?:${DAY_WORD_CORE})(?:\\s+(?:at\\s+)?(?:${CLOCK_TIME_CORE}))?)\\b`,
+  `\\b(on\\s+|by\\s+|every\\s+)?(?:${DAY_WORD_CORE})(?:\\s+(?:at\\s+)?(?:${CLOCK_TIME_CORE}))?(?=[\\s,.;:!?]|$)${SEP}\\b${REPAIR_CUE}\\b${SEP}${REPAIR_LEADIN}(on\\s+|by\\s+|every\\s+)?((?:${DAY_WORD_CORE})(?:\\s+(?:at\\s+)?(?:${CLOCK_TIME_CORE}))?)(?=[\\s,.;:!?]|$)`,
   'gi'
 );
 
