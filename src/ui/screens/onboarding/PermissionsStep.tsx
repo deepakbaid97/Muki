@@ -22,6 +22,7 @@ interface PermissionsStepProps {
   readonly theme: MukiTheme;
   readonly overlayState: FloatingOverlayState;
   readonly refreshOverlayState: () => Promise<FloatingOverlayState>;
+  readonly onMicGrantedChange?: (granted: boolean) => void;
   readonly onContinueByTyping: () => void;
   readonly showToast: (msg: string) => void;
 }
@@ -39,10 +40,12 @@ export function PermissionsStep({
   theme,
   overlayState,
   refreshOverlayState,
+  onMicGrantedChange,
   onContinueByTyping,
   showToast,
 }: PermissionsStepProps) {
   const [micStatus, setMicStatus] = useState<PermissionCheckState>('undetermined');
+  const [micRequesting, setMicRequesting] = useState(false);
   const [notifGranted, setNotifGranted] = useState(false);
   const [overlayBusy, setOverlayBusy] = useState(false);
   const pendingOverlayAutoStartRef = useRef(false);
@@ -56,10 +59,13 @@ export function PermissionsStep({
         if (mounted) {
           if (mic.granted) {
             setMicStatus('granted');
+            onMicGrantedChange?.(true);
           } else if (mic.status === 'denied' && mic.canAskAgain === false) {
             setMicStatus('denied');
+            onMicGrantedChange?.(false);
           } else {
             setMicStatus('undetermined');
+            onMicGrantedChange?.(false);
           }
         }
       } catch {
@@ -109,6 +115,27 @@ export function PermissionsStep({
     };
   }, [refreshOverlayState, showToast]);
 
+  const handleRequestMicrophone = async () => {
+    if (micRequesting) return;
+    setMicRequesting(true);
+    try {
+      const perm = await requestRecordingPermissionsAsync();
+      if (perm.granted) {
+        setMicStatus('granted');
+        onMicGrantedChange?.(true);
+        showToast('Microphone ready');
+      } else {
+        setMicStatus(perm.canAskAgain === false ? 'denied' : 'undetermined');
+        onMicGrantedChange?.(false);
+        showToast('Microphone permission is required to continue');
+      }
+    } catch {
+      showToast('Could not request microphone access');
+    } finally {
+      setMicRequesting(false);
+    }
+  };
+
   const handleOpenSettings = async () => {
     try {
       await Linking.openSettings();
@@ -138,6 +165,7 @@ export function PermissionsStep({
       if (!fresh.hasMicrophonePermission) {
         const micPerm = await requestRecordingPermissionsAsync();
         setMicStatus(micPerm.granted ? 'granted' : 'denied');
+        onMicGrantedChange?.(micPerm.granted);
         if (!micPerm.granted) {
           showToast('Microphone access is needed for the floating badge — typing still works');
           await refreshOverlayState();
@@ -286,34 +314,53 @@ export function PermissionsStep({
                 >
                   Tap to speak or keep long-press to type. Never listens in the background.
                 </Text>
-                <View
-                  style={[
-                    styles.metaPill,
-                    {
-                      backgroundColor:
-                        micStatus === 'granted' ? c.successSoft : c.surfaceElevated,
-                    },
-                  ]}
-                >
-                  <Ionicons
-                    name={micStatus === 'granted' ? 'checkmark-circle-outline' : 'time-outline'}
-                    size={14}
-                    color={micStatus === 'granted' ? c.success : c.accent}
-                  />
-                  <Text
+                {micStatus === 'granted' ? (
+                  <View
                     style={[
-                      styles.metaPillText,
-                      {
-                        color: micStatus === 'granted' ? c.success : c.textSecondary,
-                        fontFamily: f.sansMedium,
-                      },
+                      styles.metaPill,
+                      { backgroundColor: c.successSoft },
                     ]}
                   >
-                    {micStatus === 'granted'
-                      ? 'Ready to record'
-                      : 'Asked when you first record'}
-                  </Text>
-                </View>
+                    <Ionicons
+                      name="checkmark-circle-outline"
+                      size={14}
+                      color={c.success}
+                    />
+                    <Text
+                      style={[
+                        styles.metaPillText,
+                        { color: c.success, fontFamily: f.sansMedium },
+                      ]}
+                    >
+                      Ready to record
+                    </Text>
+                  </View>
+                ) : (
+                  <View style={styles.recoveryActions}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Allow microphone access"
+                      disabled={micRequesting}
+                      onPress={handleRequestMicrophone}
+                      style={[
+                        styles.inlineActionPill,
+                        {
+                          backgroundColor: c.accent,
+                          opacity: micRequesting ? 0.6 : 1,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.inlineActionText,
+                          { color: c.accentText, fontFamily: f.sansSemiBold },
+                        ]}
+                      >
+                        {micRequesting ? 'Requesting…' : 'Allow Microphone'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                )}
               </>
             )}
           </View>

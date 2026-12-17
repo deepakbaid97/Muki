@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   BackHandler,
@@ -8,15 +8,40 @@ import {
   StyleSheet,
   View,
 } from 'react-native';
+import { getRecordingPermissionsAsync } from 'expo-audio';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { PrivacySettings } from '../../core/domain/types';
+import { getDeviceCapabilities } from '../../adapters/native/device-capabilities';
 import {
+  downloadEmbeddingModel,
+  isEmbeddingModelDownloaded,
+  isEmbeddingNativeAvailable,
+} from '../../adapters/native/on-device-embeddings';
+import {
+  downloadWhisperModel,
+  isWhisperModelDownloaded,
+  isWhisperNativeAvailable,
+} from '../../adapters/native/whisper-on-device';
+import { PrivacySettings } from '../../core/domain/types';
+import { recommendLocalModels } from '../../core/engines/model-recommender';
+import {
+  OfflineModelPackController,
+  OfflinePackSnapshot,
+  buildOfflinePackPlan,
+  evaluateOnboardingStepGate,
+} from '../../core/usecases/offline-model-pack';
+import {
+  ONBOARDING_STEPS,
   OnboardingExitReason,
   OnboardingFlowController,
   OnboardingFlowSnapshot,
   buildFirstCapturePreview,
 } from '../../core/usecases/onboarding-flow';
+import {
+  downloadLabsModel,
+  isLabsModelDownloaded,
+  isOnDeviceLlmRuntimeAvailable,
+} from '../../features/ai-labs/on-device-llm';
 import { useMuki } from '../context/MukiContext';
 import { FirstThoughtStep } from './onboarding/FirstThoughtStep';
 import { OfflineEngineStep } from './onboarding/OfflineEngineStep';
@@ -69,6 +94,74 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
   const [snapshot, setSnapshot] = useState<OnboardingFlowSnapshot>(() =>
     controller.getSnapshot()
   );
+  const [micGranted, setMicGranted] = useState<boolean>(Platform.OS === 'web');
+
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    getRecordingPermissionsAsync()
+      .then((res) => setMicGranted(Boolean(res.granted)))
+      .catch(() => {});
+  }, []);
+
+  const recommendation = useMemo(() => recommendLocalModels(getDeviceCapabilities()), []);
+  const packPlan = useMemo(
+    () =>
+      buildOfflinePackPlan({
+        recommendation,
+        nativeSupport: {
+          whisper: isWhisperNativeAvailable(),
+          embedding: isEmbeddingNativeAvailable(),
+          llm: isOnDeviceLlmRuntimeAvailable(),
+        },
+        downloaded: {
+          whisper: isWhisperModelDownloaded('base'),
+          embedding: isEmbeddingModelDownloaded('bge-small-en'),
+          llm: recommendation.recommendedLlmId
+            ? isLabsModelDownloaded(recommendation.recommendedLlmId)
+            : false,
+        },
+      }),
+    [recommendation]
+  );
+
+  const packControllerRef = useRef<OfflineModelPackController | null>(null);
+  if (!packControllerRef.current) {
+    packControllerRef.current = new OfflineModelPackController({
+      plan: packPlan,
+      downloadWhisper: (onProgress) => downloadWhisperModel('base', onProgress),
+      downloadEmbedding: (onProgress) => downloadEmbeddingModel('bge-small-en', onProgress),
+      downloadLlm: (modelId, onProgress) =>
+        downloadLabsModel(modelId, undefined, onProgress),
+      updateSettings: async (patch) => {
+        await service.updatePrivacySettings(patch);
+        await refreshAll();
+      },
+      onBackfillSemanticIndex: () => {
+        service.backfillSemanticIndex().catch(() => {});
+      },
+      onSnapshotChange: (nextPack) => {
+        setPackSnapshot(nextPack);
+      },
+    });
+  }
+  const [packSnapshot, setPackSnapshot] = useState<OfflinePackSnapshot>(() =>
+    packControllerRef.current!.getSnapshot()
+  );
+
+  const handleStartOfflinePack = useCallback(() => {
+    if (Platform.OS !== 'web') {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    }
+    void packControllerRef.current?.start();
+  }, []);
+
+  const stepGate = evaluateOnboardingStepGate({
+    stepId: snapshot.stepId,
+    isWeb: Platform.OS === 'web',
+    micGranted,
+    packStartedOrCompleted: packSnapshot.started || packSnapshot.state === 'completed',
+    packAvailable: packPlan.items.length > 0,
+  });
 
   // Subtle step transition & orb breathing animations
   const stepFade = useRef(new Animated.Value(1)).current;
@@ -104,6 +197,10 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
   );
 
   const handleNext = useCallback(() => {
+    if (!stepGate.canContinue) {
+      if (stepGate.hint) showToast(stepGate.hint);
+      return;
+    }
     if (Platform.OS !== 'web') {
       Haptics.selectionAsync().catch(() => {});
     }
@@ -113,7 +210,7 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
     if (nextSnap.stepIndex !== prevIdx) {
       animateStepChange(1);
     }
-  }, [animateStepChange, controller]);
+  }, [animateStepChange, controller, showToast, stepGate.canContinue, stepGate.hint]);
 
   const handleBack = useCallback(() => {
     const prev = controller.getSnapshot();
@@ -128,11 +225,35 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
     (idx: number) => {
       const prevIdx = controller.getSnapshot().stepIndex;
       if (idx === prevIdx) return;
+      if (idx > prevIdx) {
+        for (let step = prevIdx; step < idx; step += 1) {
+          const gate = evaluateOnboardingStepGate({
+            stepId: ONBOARDING_STEPS[step]!,
+            isWeb: Platform.OS === 'web',
+            micGranted,
+            packStartedOrCompleted:
+              packSnapshot.started || packSnapshot.state === 'completed',
+            packAvailable: packPlan.items.length > 0,
+          });
+          if (!gate.canContinue) {
+            if (gate.hint) showToast(gate.hint);
+            return;
+          }
+        }
+      }
       const nextSnap = controller.goTo(idx);
       setSnapshot(nextSnap);
       animateStepChange(idx > prevIdx ? 1 : -1);
     },
-    [animateStepChange, controller]
+    [
+      animateStepChange,
+      controller,
+      micGranted,
+      packPlan.items.length,
+      packSnapshot.started,
+      packSnapshot.state,
+      showToast,
+    ]
   );
 
   const handleEnterSamples = useCallback(() => {
@@ -325,6 +446,7 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
                 theme={theme}
                 overlayState={overlayState}
                 refreshOverlayState={refreshOverlayState}
+                onMicGrantedChange={setMicGranted}
                 onContinueByTyping={handleContinueByTyping}
                 showToast={showToast}
               />
@@ -333,12 +455,10 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
             {snapshot.stepId === 'offline-engine' && (
               <OfflineEngineStep
                 theme={theme}
-                privacySettings={privacySettings}
-                onUpdateSettings={handleUpdateSettings}
-                onBackfillSemanticIndex={() => {
-                  service.backfillSemanticIndex().catch(() => {});
-                }}
-                showToast={showToast}
+                recommendation={recommendation}
+                packPlan={packPlan}
+                packSnapshot={packSnapshot}
+                onStartPack={handleStartOfflinePack}
               />
             )}
 
@@ -361,6 +481,8 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
         <OnboardingFooter
           theme={theme}
           snapshot={snapshot}
+          continueDisabled={!stepGate.canContinue}
+          continueHint={stepGate.hint}
           onNext={handleNext}
           onBack={handleBack}
           onComplete={handleComplete}

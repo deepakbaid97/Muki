@@ -85,6 +85,8 @@ export function OnboardingTopBar({
 interface OnboardingFooterProps {
   readonly theme: MukiTheme;
   readonly snapshot: OnboardingFlowSnapshot;
+  readonly continueDisabled?: boolean;
+  readonly continueHint?: string | null;
   readonly onNext: () => void;
   readonly onBack: () => void;
   readonly onComplete: (reason: OnboardingExitReason) => void;
@@ -97,6 +99,8 @@ interface OnboardingFooterProps {
 export function OnboardingFooter({
   theme,
   snapshot,
+  continueDisabled = false,
+  continueHint = null,
   onNext,
   onBack,
   onComplete,
@@ -133,37 +137,55 @@ export function OnboardingFooter({
       {(snapshot.stepId === 'structure' ||
         snapshot.stepId === 'permissions' ||
         snapshot.stepId === 'offline-engine') && (
-        <View style={styles.footerRow}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Back"
-            onPress={onBack}
-            style={({ pressed }) => [
-              styles.backCircleBtn,
-              {
-                backgroundColor: c.surfaceElevated,
-                borderColor: c.border,
-                opacity: pressed ? 0.8 : 1,
-              },
-            ]}
-          >
-            <Ionicons name="chevron-back" size={21} color={c.textPrimary} />
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Continue"
-            onPress={onNext}
-            style={({ pressed }) => [
-              styles.primaryBtn,
-              { flex: 1, backgroundColor: c.accent, opacity: pressed ? 0.9 : 1 },
-            ]}
-          >
+        <View style={styles.footerGatedStack}>
+          {continueDisabled && continueHint && (
             <Text
-              style={[styles.primaryBtnText, { color: c.accentText, fontFamily: f.sansSemiBold }]}
+              style={[
+                styles.continueHintText,
+                { color: c.textSecondary, fontFamily: f.sansMedium },
+              ]}
             >
-              Continue
+              {continueHint}
             </Text>
-          </Pressable>
+          )}
+          <View style={styles.footerRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Back"
+              onPress={onBack}
+              style={({ pressed }) => [
+                styles.backCircleBtn,
+                {
+                  backgroundColor: c.surfaceElevated,
+                  borderColor: c.border,
+                  opacity: pressed ? 0.8 : 1,
+                },
+              ]}
+            >
+              <Ionicons name="chevron-back" size={21} color={c.textPrimary} />
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Continue"
+              accessibilityState={{ disabled: continueDisabled }}
+              disabled={continueDisabled}
+              onPress={onNext}
+              style={({ pressed }) => [
+                styles.primaryBtn,
+                {
+                  flex: 1,
+                  backgroundColor: c.accent,
+                  opacity: continueDisabled ? 0.42 : pressed ? 0.9 : 1,
+                },
+              ]}
+            >
+              <Text
+                style={[styles.primaryBtnText, { color: c.accentText, fontFamily: f.sansSemiBold }]}
+              >
+                Continue
+              </Text>
+            </Pressable>
+          </View>
         </View>
       )}
 
@@ -373,6 +395,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
+  },
+  footerGatedStack: {
+    gap: 8,
+  },
+  continueHintText: {
+    fontSize: 12.5,
+    textAlign: 'center',
   },
   backCircleBtn: {
     width: 52,
