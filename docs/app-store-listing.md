@@ -112,7 +112,7 @@ CALM DAILY & WEEKLY FOCUS
 • Week Planner: View your 7-day load rhythm, adjust your free focus time (1h / 3h / 5h), and manage time-based local reminders.
 
 COMPLETE DATA OWNERSHIP
-• Export a complete JSON backup anytime via the iOS Share sheet.
+• Export a portable ZIP backup (including notes and audio recordings) or restore from ZIP/JSON anytime via the iOS Share sheet and Files picker.
 • Erase everything locally—notes, audio, downloaded models, and settings—with one confirmation in Privacy & Preferences.
 ```
 
@@ -132,6 +132,7 @@ Quickest way to explore Muki:
 2. Tap the bottom microphone orb to capture a voice thought using on-device speech recognition, or tap the keyboard button to enter a text note.
 3. All notes, audio, and reminders are stored locally on the device. Optional offline Whisper and semantic search models download open-source weights directly from HuggingFace over HTTPS only if the user explicitly taps Download in Settings.
 4. "Advanced · Experimental AI Labs" in Settings is disabled by default.
+5. Note on NSPhotoLibraryUsageDescription: Muki does not directly browse or request access to the user's Photo Library; this purpose string is included solely to satisfy iOS static analysis for the bundled expo-file-system framework.
 ```
 
 ### App Privacy (App Store Nutrition Label)
