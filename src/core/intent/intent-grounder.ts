@@ -9,6 +9,7 @@ import {
 } from '../domain/types';
 import {
   cleanActionTitle,
+  isMetaTaskFramingClause,
   normalizeSpeechForParsing,
   parseLocationTrigger,
   parseTemporal,
@@ -109,6 +110,21 @@ function estimateMinutes(title: string): number {
   return 30;
 }
 
+/**
+ * Positive structural evidence that a transcript actually expresses list/collection
+ * intent rather than ordinary prose or meeting notes that happen to contain commas.
+ */
+function hasExplicitListIntent(text: string): boolean {
+  return (
+    /\b(?:list|checklist|groceries|grocery|shopping|packing)\b/i.test(text) ||
+    /\b(?:add|put|pop|toss|remove|delete|check\s+off|cross\s+off)\s+.{1,80}\s+(?:to|on|onto|in|into|from|off)\b/i.test(
+      text
+    ) ||
+    /\b(?:buy|pick\s+up|grab|order|pack|bring)\b/i.test(text) ||
+    /(?:^|\n)\s*(?:[-*•\u2022]|\d+[.)])\s+\S+/.test(text)
+  );
+}
+
 export interface GroundedIntentPlan {
   readonly title?: string;
   readonly category?: MemoryCategory;
@@ -155,6 +171,8 @@ export function groundStructuredIntentPlan(input: GroundIntentInput): GroundedIn
     )
   );
 
+  const peopleSetLower = new Set(people.map((p) => p.toLowerCase()));
+
   // Ground lists & filter hallucinations / negated / meta-discussion lists
   const listAdditions: ExtractedListAdditionDraft[] = [];
   const listMutations: ExtractedListMutationDraft[] = [];
@@ -162,9 +180,11 @@ export function groundStructuredIntentPlan(input: GroundIntentInput): GroundedIn
     META_LIST_DISCUSSION_RE.test(normalizedText) ||
     (NEGATED_LIST_REMARK_RE.test(normalizedText) &&
       !/\bdon't\s+forget\s+to\s+(?:add|put)\b/i.test(normalizedText));
+  const transcriptHasListIntent = hasExplicitListIntent(normalizedText);
 
   if (!blockLists) {
     for (const lst of plan.lists) {
+      if (lst.action === 'add' && !transcriptHasListIntent) continue;
       const listName = normalizeListName(lst.listName);
       if (!listName) continue;
 
@@ -173,6 +193,7 @@ export function groundStructuredIntentPlan(input: GroundIntentInput): GroundedIn
       for (const rawItem of lst.items) {
         const cleaned = cleanListItem(rawItem);
         if (!cleaned || cleaned.length > 48 || cleaned.split(/\s+/).length > 5) continue;
+        if (peopleSetLower.has(cleaned.toLowerCase())) continue;
         if (!isGroundedInTranscript(cleaned, normalizedText)) continue;
         const key = cleaned.toLowerCase();
         if (!seen.has(key)) {
@@ -198,6 +219,7 @@ export function groundStructuredIntentPlan(input: GroundIntentInput): GroundedIn
   // Ground tasks & resolve deterministic dates/recurrence
   const tasks: ExtractedTaskDraft[] = [];
   for (const t of plan.tasks) {
+    if (isMetaTaskFramingClause(t.title)) continue;
     const title = cleanActionTitle(t.title);
     if (!title || title === 'Follow up') continue;
     if (!isGroundedInTranscript(title, normalizedText)) continue;
@@ -205,10 +227,12 @@ export function groundStructuredIntentPlan(input: GroundIntentInput): GroundedIn
     const temporal = t.whenPhrase
       ? parseTemporal(normalizeSpeechForParsing(t.whenPhrase), now)
       : null;
+    const titleLower = title.toLowerCase();
+    const mentionedPerson = people.find((p) => titleLower.includes(p.toLowerCase())) ?? null;
     const personName =
       t.person && isGroundedInTranscript(t.person, normalizedText)
         ? t.person.trim()
-        : (people[0] ?? null);
+        : (mentionedPerson ?? (people.length === 1 ? people[0]! : null));
 
     tasks.push({
       title,

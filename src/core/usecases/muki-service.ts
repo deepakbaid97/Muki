@@ -2161,6 +2161,41 @@ export class MukiService {
     }
 
     const updated = await this.updateTask(taskId, { status });
+    const nowIso = this.deps.clock.nowIso();
+
+    // Keep linked one-off reminders in bidirectional sync with task completion/reopen
+    const linkedReminders = (
+      await this.deps.repo.listReminders({ includeDemo: updated.isDemoData })
+    ).filter((r) => r.taskId === taskId && r.recurrence === 'none');
+
+    for (const rem of linkedReminders) {
+      if (status === 'completed' && rem.status !== 'completed') {
+        const completedRem: ReminderItem = {
+          ...rem,
+          status: 'completed',
+          snoozedUntil: null,
+          baseTriggerAt: null,
+          lastCompletedAt: nowIso,
+          updatedAt: nowIso,
+        };
+        await this.deps.repo.saveReminder(completedRem);
+        await this.deps.notifications.cancelReminder(rem.id);
+        await this.deps.geofences.unregisterPlaceReminder(rem.id);
+        await this.syncScheduleWidgetsForReminder(completedRem);
+      } else if (status === 'todo' && rem.status === 'completed') {
+        const reopenedRem: ReminderItem = {
+          ...rem,
+          status: 'active',
+          updatedAt: nowIso,
+        };
+        await this.deps.repo.saveReminder(reopenedRem);
+        if (reopenedRem.triggerType === 'time' && reopenedRem.triggerAt) {
+          await this.deps.notifications.scheduleReminder(reopenedRem);
+        }
+        await this.syncScheduleWidgetsForReminder(reopenedRem);
+      }
+    }
+
     await this.syncScheduleWidgetsForTask(updated);
     return updated;
   }
@@ -2369,6 +2404,16 @@ export class MukiService {
     await this.deps.repo.saveReminder(updated);
     await this.deps.notifications.cancelReminder(reminderId);
     await this.deps.geofences.unregisterPlaceReminder(reminderId);
+    if (updated.taskId) {
+      const linkedTask = await this.deps.repo.getTask(updated.taskId);
+      if (linkedTask && linkedTask.status !== 'completed') {
+        await this.deps.repo.saveTask({
+          ...linkedTask,
+          status: 'completed',
+          updatedAt: nowIso,
+        });
+      }
+    }
     await this.syncScheduleWidgetsForReminder(updated);
     return updated;
   }
@@ -2574,6 +2619,16 @@ export class MukiService {
 
     if (widget.data.reminderId) {
       await this.completeReminder(widget.data.reminderId);
+      if (widget.data.taskId && widget.data.recurrence === 'none') {
+        const linkedTask = await this.deps.repo.getTask(widget.data.taskId);
+        if (linkedTask && linkedTask.status !== 'completed') {
+          await this.deps.repo.saveTask({
+            ...linkedTask,
+            status: 'completed',
+            updatedAt: this.deps.clock.nowIso(),
+          });
+        }
+      }
       const refreshed = await this.deps.repo.getMemory(memoryId);
       return refreshed ?? memory;
     }

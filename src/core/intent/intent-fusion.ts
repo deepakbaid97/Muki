@@ -6,6 +6,7 @@ import {
   ProcessingOrigin,
   SavedPlace,
 } from '../domain/types';
+import { isMetaTaskFramingClause } from '../engines/local-nlu-extractor';
 import { validateExtractionResult } from '../security/privacy-guard';
 import { groundStructuredIntentPlan } from './intent-grounder';
 import { StructuredIntentPlan } from './intent-schema';
@@ -20,11 +21,51 @@ function tokenSet(text: string): Set<string> {
   );
 }
 
+function extractNonInitialProperNouns(text: string): Set<string> {
+  const words = text.trim().split(/\s+/);
+  const nouns = new Set<string>();
+  for (let i = 1; i < words.length; i += 1) {
+    const cleaned = words[i]!.replace(/^[^A-Za-z]+|[^A-Za-z-]+$/g, '');
+    if (cleaned.length >= 2 && /^[A-Z][a-z]+(?:-[A-Z][a-z]+)?$/.test(cleaned)) {
+      nouns.add(cleaned.toLowerCase());
+    }
+  }
+  return nouns;
+}
+
 /**
  * Checks whether two short action/reminder titles refer to the same intent
- * so fusing baseline + LLM outputs never creates duplicate cards.
+ * so fusing baseline + LLM outputs never creates duplicate cards, while
+ * preserving distinct tasks targeting different people/entities (e.g.
+ * "Reply to PR from Karl Kristian" vs "Reply to PR to Tor-Erik").
  */
-function titlesOverlap(a: string, b: string): boolean {
+function titlesOverlap(
+  a: string,
+  b: string,
+  personA?: string | null,
+  personB?: string | null
+): boolean {
+  if (
+    personA &&
+    personB &&
+    personA.trim().toLowerCase() !== personB.trim().toLowerCase()
+  ) {
+    return false;
+  }
+
+  const properA = extractNonInitialProperNouns(a);
+  const properB = extractNonInitialProperNouns(b);
+  if (properA.size > 0 && properB.size > 0) {
+    let sharedProper = false;
+    for (const p of properA) {
+      if (properB.has(p)) {
+        sharedProper = true;
+        break;
+      }
+    }
+    if (!sharedProper) return false;
+  }
+
   const sa = tokenSet(a);
   const sb = tokenSet(b);
   if (sa.size === 0 || sb.size === 0) return a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -85,18 +126,25 @@ export function fuseStructuredIntentPlan(input: FuseStructuredIntentInput): Extr
   const people = Array.from(new Set([...base.people, ...grounded.people])).slice(0, 20);
   const projects = Array.from(new Set([...base.projects, ...grounded.projects])).slice(0, 15);
 
-  // 1. Fuse tasks with deduplication + cleaner title upgrades
-  const mergedTasks: ExtractedTaskDraft[] = base.tasks.map((t) => ({ ...t }));
+  // 1. Fuse tasks with entity-aware deduplication + cleaner title upgrades.
+  //    Drop noisy meta-framing baseline clauses whenever grounded tasks exist.
+  const mergedTasks: ExtractedTaskDraft[] = base.tasks
+    .filter((t) => !isMetaTaskFramingClause(t.title))
+    .map((t) => ({ ...t }));
   for (const llmTask of grounded.tasks) {
     const existingIdx = mergedTasks.findIndex(
       (bt) =>
-        titlesOverlap(bt.title, llmTask.title) ||
+        titlesOverlap(bt.title, llmTask.title, bt.personName, llmTask.personName) ||
         (bt.dueDate !== null &&
           llmTask.dueDate !== null &&
           bt.dueDate === llmTask.dueDate &&
           (bt.recurrence ?? 'none') === (llmTask.recurrence ?? 'none') &&
-          (isNoisyOrTruncatedTitle(bt.title) ||
-            (mergedTasks.length === 1 && grounded.tasks.length === 1)))
+          (!bt.personName ||
+            !llmTask.personName ||
+            bt.personName.toLowerCase() === llmTask.personName.toLowerCase()) &&
+          mergedTasks.length === 1 &&
+          grounded.tasks.length === 1 &&
+          isNoisyOrTruncatedTitle(bt.title))
     );
     if (existingIdx >= 0) {
       const existing = mergedTasks[existingIdx]!;
