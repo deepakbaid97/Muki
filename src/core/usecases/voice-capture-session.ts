@@ -41,7 +41,31 @@ export interface VoiceCaptureSessionDeps {
   readonly onTranscriptChange?: (transcript: string) => void;
   readonly onVolume?: (normalized01: number) => void;
   readonly onWarning?: (message: string | null) => void;
+  /**
+   * Invoked when OS on-device speech recognition fails fatally (e.g., missing Offline
+   * English language pack on Android) so the UI can seamlessly fall back to direct
+   * local audio recording without losing the session or looping on retries.
+   */
+  readonly onSpeechUnavailable?: (info: {
+    readonly code: string;
+    readonly message: string;
+    readonly hasCapturedAudio: boolean;
+  }) => void;
 }
+
+const ALWAYS_FATAL_SPEECH_ERROR_CODES = new Set([
+  'language-not-supported',
+  'service-not-allowed',
+  'not-allowed',
+  'on-device-unavailable',
+  'audio-capture',
+]);
+
+const INITIAL_SEGMENT_FATAL_ERROR_CODES = new Set([
+  'network',
+  'client',
+  'busy',
+]);
 
 function joinTranscriptParts(left: string, right: string): string {
   const a = left.trim();
@@ -79,6 +103,9 @@ export class VoiceCaptureSessionController {
   private consecutiveQuickRestarts = 0;
   private lastSegmentStartedAt = 0;
   private lastSegmentHadSpeech = false;
+  private fatalSpeechError: { readonly code: string; readonly message: string } | null = null;
+  private lastErrorCode: string | null = null;
+  private lastErrorMessage: string | null = null;
 
   constructor(private readonly deps: VoiceCaptureSessionDeps) {}
 
@@ -159,6 +186,7 @@ export class VoiceCaptureSessionController {
     this.intentionalStop = false;
     this.lastSegmentStartedAt = this.now();
     this.lastSegmentHadSpeech = false;
+    this.fatalSpeechError = null;
 
     const contextualStrings = this.deps.getContextualStrings?.();
     const handle = await this.deps.startSpeechSegment({
@@ -197,6 +225,20 @@ export class VoiceCaptureSessionController {
           if (code === 'no-speech' || code === 'speech-timeout' || code === 'aborted') {
             return;
           }
+          const normalizedCode = code ?? 'unknown';
+          this.lastErrorCode = normalizedCode;
+          this.lastErrorMessage = msg;
+          const hasCapturedSoFar =
+            this.lastSegmentHadSpeech ||
+            this.segmentUris.length > 0 ||
+            this.committedTranscript.trim().length > 0;
+          if (
+            ALWAYS_FATAL_SPEECH_ERROR_CODES.has(normalizedCode) ||
+            (!hasCapturedSoFar && INITIAL_SEGMENT_FATAL_ERROR_CODES.has(normalizedCode))
+          ) {
+            this.fatalSpeechError = { code: normalizedCode, message: msg };
+            return;
+          }
           this.deps.onWarning?.(msg);
         },
         onEnd: () => {
@@ -204,6 +246,27 @@ export class VoiceCaptureSessionController {
           this.activeHandle = null;
           // If the user explicitly paused, saved, or cancelled, stop() owns the transition.
           if (this.intentionalStop || this.state !== 'recording') {
+            return;
+          }
+
+          // Fatal OS speech recognition failure (e.g., missing Offline English pack):
+          // halt immediately without burning quick-restart retries and hand off to fallback.
+          if (this.fatalSpeechError) {
+            const fatal = this.fatalSpeechError;
+            this.fatalSpeechError = null;
+            this.commitPendingPartial();
+            const hasCapturedAudio =
+              this.segmentUris.length > 0 || this.committedTranscript.trim().length > 0;
+            this.setState('paused');
+            if (this.deps.onSpeechUnavailable) {
+              this.deps.onSpeechUnavailable({
+                code: fatal.code,
+                message: fatal.message,
+                hasCapturedAudio,
+              });
+            } else {
+              this.deps.onWarning?.(fatal.message);
+            }
             return;
           }
 
@@ -219,8 +282,20 @@ export class VoiceCaptureSessionController {
 
           const maxRestarts = this.deps.maxConsecutiveQuickRestarts ?? 3;
           if (this.consecutiveQuickRestarts > maxRestarts) {
+            const hasCapturedAudio =
+              this.segmentUris.length > 0 || this.committedTranscript.trim().length > 0;
             this.setState('paused');
-            this.deps.onWarning?.('Microphone stopped listening — tap play to continue.');
+            if (!hasCapturedAudio && this.deps.onSpeechUnavailable) {
+              this.deps.onSpeechUnavailable({
+                code: this.lastErrorCode ?? 'quick-termination',
+                message:
+                  this.lastErrorMessage ??
+                  'Offline speech recognition stopped immediately.',
+                hasCapturedAudio: false,
+              });
+            } else {
+              this.deps.onWarning?.('Microphone stopped listening — tap play to continue.');
+            }
             return;
           }
 
@@ -263,6 +338,10 @@ export class VoiceCaptureSessionController {
       this.segmentUris = [];
       this.committedTranscript = '';
       this.activePartial = '';
+      this.consecutiveQuickRestarts = 0;
+      this.fatalSpeechError = null;
+      this.lastErrorCode = null;
+      this.lastErrorMessage = null;
       this.consecutiveQuickRestarts = 0;
       this.deps.onWarning?.(null);
       this.emitTranscript();
