@@ -115,6 +115,11 @@ export function QuickCaptureOverlay() {
   const latestVolumeRef = useRef<number>(0.3);
   const contextualStringsRef = useRef<readonly string[]>(vocabularyContextualStrings);
   contextualStringsRef.current = vocabularyContextualStrings;
+  const isWhisperActiveRef = useRef<boolean>(isWhisperActive);
+  isWhisperActiveRef.current = isWhisperActive;
+  const fallbackToDirectAudioRef = useRef<((warning?: string | null) => Promise<void>) | null>(
+    null
+  );
 
   const setCombinedTranscript = useCallback((text: string) => {
     liveTranscriptRef.current = text;
@@ -158,6 +163,18 @@ export function QuickCaptureOverlay() {
       },
       onWarning: (msg) => {
         setMicWarning(msg);
+      },
+      onSpeechUnavailable: ({ hasCapturedAudio, message }) => {
+        if (!hasCapturedAudio && Platform.OS !== 'web' && fallbackToDirectAudioRef.current) {
+          onDeviceLiveActiveRef.current = false;
+          setOnDeviceLiveActive(false);
+          const fallbackMsg = isWhisperActiveRef.current
+            ? 'Recording locally · Whisper will transcribe on save.'
+            : 'Offline English pack not downloaded — recording audio locally. Download the pack or enable Whisper in Settings.';
+          void fallbackToDirectAudioRef.current(fallbackMsg);
+          return;
+        }
+        setMicWarning(message);
       },
     });
   }
@@ -245,6 +262,35 @@ export function QuickCaptureOverlay() {
     }, 120);
   }, [clearWaveformTimer, nativeRecorder]);
 
+  const startDirectNativeAudioRecording = useCallback(
+    async (warningMessage?: string | null) => {
+      setRecState('recording');
+      if (warningMessage !== undefined) {
+        setMicWarning(warningMessage);
+      }
+      try {
+        const perm = await requestRecordingPermissionsAsync();
+        if (!perm.granted) {
+          setMicWarning('Mic permission needed — tap the keyboard icon to type instead.');
+          setRecState('paused');
+          return;
+        }
+        await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+        await nativeRecorder.prepareToRecordAsync();
+        nativeRecorder.record();
+        nativeAudioActiveRef.current = true;
+      } catch (err) {
+        setMicWarning(err instanceof Error ? err.message : 'Mic unavailable.');
+        setRecState('paused');
+        return;
+      }
+      startWaveformLoop();
+    },
+    [nativeRecorder, startWaveformLoop]
+  );
+
+  fallbackToDirectAudioRef.current = startDirectNativeAudioRecording;
+
   const startVoiceRecording = useCallback(async () => {
     setRecState('recording');
     setMicWarning(null);
@@ -271,21 +317,7 @@ export function QuickCaptureOverlay() {
         setMicWarning(STRICT_OFFLINE_UNAVAILABLE_MESSAGE);
       }
 
-      try {
-        const perm = await requestRecordingPermissionsAsync();
-        if (!perm.granted) {
-          setMicWarning('Mic permission needed — tap the keyboard icon to type instead.');
-          setRecState('paused');
-          return;
-        }
-        await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-        await nativeRecorder.prepareToRecordAsync();
-        nativeRecorder.record();
-        nativeAudioActiveRef.current = true;
-      } catch (err) {
-        setMicWarning(err instanceof Error ? err.message : 'Mic unavailable.');
-      }
-      startWaveformLoop();
+      await startDirectNativeAudioRecording();
       return;
     }
 
@@ -326,7 +358,12 @@ export function QuickCaptureOverlay() {
         // ignore
       }
     }
-  }, [nativeRecorder, setCombinedTranscript, startWaveformLoop]);
+  }, [
+    isWhisperActive,
+    setCombinedTranscript,
+    startDirectNativeAudioRecording,
+    startWaveformLoop,
+  ]);
 
   useEffect(() => {
     if (captureOpen) {

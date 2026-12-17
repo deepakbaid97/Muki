@@ -69,6 +69,9 @@ export function MemoryDetailModal() {
     readonly updates: readonly LearnedNounUpdate[];
     readonly matchingOtherMemoryIds: readonly string[];
   } | null>(null);
+  const [regenerateSuggestion, setRegenerateSuggestion] = useState<{
+    readonly prompt: string;
+  } | null>(null);
 
   const playerRef = useRef<AudioPlayer | null>(null);
 
@@ -111,6 +114,7 @@ export function MemoryDetailModal() {
     stopAndReleasePlayer();
     setInlineNotice(null);
     setLearnedBanner(null);
+    setRegenerateSuggestion(null);
     setMenuOpen(false);
     setCategoryPickerOpen(false);
     if (selectedMemoryId) {
@@ -207,15 +211,41 @@ export function MemoryDetailModal() {
       });
       await refreshAll();
       await load(memory.id);
+
+      if (outcome.sync.shouldSuggestRegenerate && outcome.sync.regeneratePrompt) {
+        setRegenerateSuggestion({ prompt: outcome.sync.regeneratePrompt });
+      } else {
+        setRegenerateSuggestion(null);
+      }
+
+      const syncedParts: string[] = [];
+      if (outcome.sync.updatedTaskCount > 0) {
+        syncedParts.push(
+          `${outcome.sync.updatedTaskCount} task${outcome.sync.updatedTaskCount === 1 ? '' : 's'}`
+        );
+      }
+      if (outcome.sync.updatedReminderCount > 0) {
+        syncedParts.push(
+          `${outcome.sync.updatedReminderCount} reminder${outcome.sync.updatedReminderCount === 1 ? '' : 's'}`
+        );
+      }
+      if (outcome.sync.updatedWidgetCount > 0) {
+        syncedParts.push(
+          `${outcome.sync.updatedWidgetCount} list${outcome.sync.updatedWidgetCount === 1 ? '' : 's'}`
+        );
+      }
+      const savedMessage =
+        syncedParts.length > 0 ? `Saved · updated ${syncedParts.join(', ')}` : 'Saved';
+
       if (outcome.learned.length > 0) {
         setLearnedBanner({
           updates: outcome.learned,
           matchingOtherMemoryIds: outcome.matchingOtherMemoryIds,
         });
-        setInlineNotice(null);
+        setInlineNotice(syncedParts.length > 0 ? { kind: 'success', text: savedMessage } : null);
       } else {
         setLearnedBanner(null);
-        setInlineNotice({ kind: 'success', text: 'Saved' });
+        setInlineNotice({ kind: 'success', text: savedMessage });
       }
     } catch (err) {
       setInlineNotice({
@@ -323,6 +353,7 @@ export function MemoryDetailModal() {
   const handleRegenerate = async (retranscribe: boolean) => {
     if (isProcessingNow || retrying) return;
     setMenuOpen(false);
+    setRegenerateSuggestion(null);
     stopAndReleasePlayer();
     setRegenerating(true);
     if (Platform.OS !== 'web') {
@@ -524,9 +555,14 @@ export function MemoryDetailModal() {
                     onPress={async () => {
                       setCategoryDraft(cat);
                       setCategoryPickerOpen(false);
-                      await service.editMemory(memory.id, { category: cat });
+                      const outcome = await service.editMemoryWithLearning(memory.id, {
+                        category: cat,
+                      });
                       await refreshAll();
                       await load(memory.id);
+                      if (outcome.sync.shouldSuggestRegenerate && outcome.sync.regeneratePrompt) {
+                        setRegenerateSuggestion({ prompt: outcome.sync.regeneratePrompt });
+                      }
                     }}
                     style={[
                       styles.catPill,
@@ -780,6 +816,60 @@ export function MemoryDetailModal() {
                 Save changes
               </Text>
             </Pressable>
+          )}
+
+          {/* Smart Re-analyze Suggestion Banner (shown only on schedule/list/category/major edits) */}
+          {regenerateSuggestion && !isProcessingNow && (
+            <View
+              style={[
+                styles.nounCard,
+                { backgroundColor: c.accentSoft, borderColor: c.border },
+              ]}
+            >
+              <View style={styles.nounCardTop}>
+                <Ionicons name="sparkles-outline" size={15} color={c.accent} />
+                <Text
+                  style={[
+                    styles.nounCardText,
+                    { color: c.textPrimary, fontFamily: f.sansMedium },
+                  ]}
+                >
+                  {regenerateSuggestion.prompt}
+                </Text>
+              </View>
+              <View style={styles.nounActionRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Re-analyze tasks and reminders"
+                  onPress={() => handleRegenerate(false)}
+                  style={[styles.nounChipBtn, { backgroundColor: c.accent }]}
+                >
+                  <Text
+                    style={[
+                      styles.nounChipBtnText,
+                      { color: c.accentText, fontFamily: f.sansSemiBold },
+                    ]}
+                  >
+                    Re-analyze
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Dismiss re-analyze suggestion"
+                  onPress={() => setRegenerateSuggestion(null)}
+                  style={[styles.nounChipBtn, { backgroundColor: c.surface }]}
+                >
+                  <Text
+                    style={[
+                      styles.nounChipBtnText,
+                      { color: c.textSecondary, fontFamily: f.sansMedium },
+                    ]}
+                  >
+                    Not now
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
           )}
 
           {/* Passive Learning Feedback Banner (Learned noun + Undo + optional retroactive ripple fix) */}

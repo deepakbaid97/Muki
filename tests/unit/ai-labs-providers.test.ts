@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { LocalNluExtractor } from '../../src/core/engines/local-nlu-extractor';
 import { LabsExtractionProvider } from '../../src/features/ai-labs/labs-extraction-provider';
 import { EphemeralMemorySecureVault } from '../../src/features/ai-labs/secure-vault.web';
-import { AI_LABS_SECRET_KEYS, AiLabsConfig, DEFAULT_AI_LABS_CONFIG } from '../../src/features/ai-labs/types';
+import { AI_LABS_SECRET_KEYS, DEFAULT_AI_LABS_CONFIG } from '../../src/features/ai-labs/types';
 
-const NOW = new Date('2026-12-13T09:00:00');
+const NOW = new Date('2026-12-16T20:28:00');
 
-describe('AI Labs Toggleable Extraction Decorator (Kev/Jev, On-Device LLM, Cloud LLM)', () => {
-  it('bypasses all experimental engines when master AI Labs switch is OFF', async () => {
+describe('AI Labs Structured Extraction Decorator (On-Device LLM & Opt-In Cloud LLM)', () => {
+  it('bypasses all LLM engines when master AI Labs switch is OFF', async () => {
     let fetchCalled = false;
     const provider = new LabsExtractionProvider({
       baseline: new LocalNluExtractor(),
@@ -15,7 +15,7 @@ describe('AI Labs Toggleable Extraction Decorator (Kev/Jev, On-Device LLM, Cloud
         ...DEFAULT_AI_LABS_CONFIG,
         enabled: false,
         allowCloudRequests: true,
-        mode: 'jev-cloud',
+        mode: 'cloud-llm',
       }),
       secureVault: new EphemeralMemorySecureVault(),
       fetchImpl: (async () => {
@@ -37,71 +37,37 @@ describe('AI Labs Toggleable Extraction Decorator (Kev/Jev, On-Device LLM, Cloud
     expect(out.origin).toBe('local-offline');
   });
 
-  it('uses Local Kev POST /v1/systemone decision scores to catch implicit tasks', async () => {
-    let calledUrl = '';
-    const fakeFetch = (async (url: string) => {
-      calledUrl = String(url);
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          answers: {
-            category: { choice: 'task', confidence: 0.92 },
-            is_actionable_task: { choice: 'yes', confidence: 0.94 },
-            is_commitment: { choice: 'no', confidence: 0.95 },
-            priority: { choice: 'medium', confidence: 0.85 },
-            needs_clarification: { choice: 'no', confidence: 0.9 },
-          },
-        }),
-      } as unknown as Response;
-    }) as unknown as typeof fetch;
-
-    const labsCfg: AiLabsConfig = {
-      ...DEFAULT_AI_LABS_CONFIG,
-      enabled: true,
-      mode: 'kev-local',
-      kevLocalUrl: 'http://10.0.2.2:8000',
-    };
-
-    const provider = new LabsExtractionProvider({
-      baseline: new LocalNluExtractor(),
-      getLabsConfig: async () => labsCfg,
-      secureVault: new EphemeralMemorySecureVault(),
-      fetchImpl: fakeFetch,
-    });
-
-    const out = await provider.extract({
-      text: 'The kitchen tap has been dripping all week.',
-      now: NOW,
-      knownPeople: [],
-      knownProjects: [],
-      savedPlaces: [],
-    });
-
-    expect(calledUrl).toBe('http://10.0.2.2:8000/v1/systemone');
-    expect(out.primaryCategory).toBe('task');
-    expect(out.tasks.length).toBeGreaterThanOrEqual(1);
-    expect(out.origin).toBe('local-model');
-  });
-
-  it('uses Opt-in Cloud Jev ONLY when Cloud AI consent + API key exist, and falls back safely if key is removed', async () => {
+  it('uses Opt-in Cloud LLM ONLY when Cloud AI consent + API key exist, and falls back safely if key is removed', async () => {
     const vault = new EphemeralMemorySecureVault();
-    await vault.setSecret(AI_LABS_SECRET_KEYS.jevCloudApiKey, 'jev-secret-key');
+    await vault.setSecret(AI_LABS_SECRET_KEYS.cloudLlmApiKey, 'cloud-secret-key');
 
-    let receivedAuth = '';
+    let receivedKey = '';
     const fakeFetch = (async (_url: string, init?: RequestInit) => {
-      receivedAuth = String((init?.headers as Record<string, string>)?.Authorization ?? '');
+      receivedKey = String((init?.headers as Record<string, string>)?.['x-goog-api-key'] ?? '');
       return {
         ok: true,
         status: 200,
         json: async () => ({
-          answers: {
-            category: { choice: 'idea', confidence: 0.89 },
-            is_actionable_task: { choice: 'no', confidence: 0.8 },
-            is_commitment: { choice: 'no', confidence: 0.95 },
-            priority: { choice: 'low', confidence: 0.7 },
-            needs_clarification: { choice: 'no', confidence: 0.9 },
-          },
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      title: 'Reading streak bookmarks idea',
+                      category: 'idea',
+                      tasks: [],
+                      reminders: [],
+                      lists: [],
+                      commitments: [],
+                      people: [],
+                      projects: [],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
         }),
       } as unknown as Response;
     }) as unknown as typeof fetch;
@@ -112,7 +78,8 @@ describe('AI Labs Toggleable Extraction Decorator (Kev/Jev, On-Device LLM, Cloud
         ...DEFAULT_AI_LABS_CONFIG,
         enabled: true,
         allowCloudRequests: true,
-        mode: 'jev-cloud',
+        mode: 'cloud-llm',
+        cloudLlmVendor: 'gemini',
       }),
       secureVault: vault,
       fetchImpl: fakeFetch,
@@ -125,12 +92,13 @@ describe('AI Labs Toggleable Extraction Decorator (Kev/Jev, On-Device LLM, Cloud
       knownProjects: [],
       savedPlaces: [],
     });
-    expect(receivedAuth).toBe('Bearer jev-secret-key');
+    expect(receivedKey).toBe('cloud-secret-key');
+    expect(withKey.primaryCategory).toBe('idea');
     expect(withKey.origin).toBe('cloud-opt-in');
 
     // Now delete the API key -> zero trace, falls back cleanly to offline baseline!
-    await vault.deleteSecret(AI_LABS_SECRET_KEYS.jevCloudApiKey);
-    receivedAuth = '';
+    await vault.deleteSecret(AI_LABS_SECRET_KEYS.cloudLlmApiKey);
+    receivedKey = '';
     const afterDelete = await provider.extract({
       text: 'The kitchen tap is leaking.',
       now: NOW,
@@ -138,11 +106,11 @@ describe('AI Labs Toggleable Extraction Decorator (Kev/Jev, On-Device LLM, Cloud
       knownProjects: [],
       savedPlaces: [],
     });
-    expect(receivedAuth).toBe('');
+    expect(receivedKey).toBe('');
     expect(afterDelete.origin).toBe('local-offline');
   });
 
-  it('uses On-Device LLM classification and rejects malformed/hallucinated outputs gracefully', async () => {
+  it('fuses On-Device LLM structured multi-intent output (task + reminder + grocery list) cleanly', async () => {
     const provider = new LabsExtractionProvider({
       baseline: new LocalNluExtractor(),
       getLabsConfig: async () => ({
@@ -152,25 +120,39 @@ describe('AI Labs Toggleable Extraction Decorator (Kev/Jev, On-Device LLM, Cloud
       }),
       secureVault: new EphemeralMemorySecureVault(),
       onDeviceLlmClassify: async () => ({
-        category: 'task',
-        title: 'Fix leaking kitchen tap',
-        isActionableTask: true,
-        taskTitle: 'Fix leaking kitchen tap',
-        priority: 'medium',
+        title: 'Vitamin D tablets & grocery items',
+        category: 'reminder',
+        tasks: [
+          { title: 'Take vitamin D tablets', priority: 'medium', whenPhrase: 'every morning at 9am' },
+        ],
+        reminders: [
+          { title: 'Take vitamin D tablets', whenPhrase: 'every morning at 9am' },
+        ],
+        lists: [
+          { listName: 'Grocery List', action: 'add', items: ['Apple', 'Milk'] },
+        ],
+        commitments: [],
+        people: [],
+        projects: [],
       }),
     });
 
     const out = await provider.extract({
-      text: 'The kitchen tap has been dripping all week.',
+      text: 'Well my blood reports just came in today and turns out I am vitamin D deficient. So can you remind me every morning to take vitamin D tablets at 9am and also can you please add apple and milk to my grocery list so I can buy it.',
       now: NOW,
       knownPeople: [],
       knownProjects: [],
       savedPlaces: [],
     });
 
-    expect(out.primaryCategory).toBe('task');
-    expect(out.title).toBe('Fix leaking kitchen tap');
-    expect(out.tasks[0]?.title).toBe('Fix leaking kitchen tap');
+    expect(out.primaryCategory).toBe('reminder');
+    expect(out.title).toBe('Vitamin D tablets & grocery items');
+    expect(out.reminders).toHaveLength(1);
+    expect(out.reminders[0]?.recurrence).toBe('daily');
+    expect(out.reminders[0]?.title).toBe('Take vitamin D tablets');
+    expect(out.embeddedListAdditions).toEqual([
+      { listName: 'Grocery List', items: ['Apple', 'Milk'] },
+    ]);
     expect(out.origin).toBe('local-model');
   });
 });

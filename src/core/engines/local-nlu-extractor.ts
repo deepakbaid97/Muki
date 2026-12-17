@@ -16,6 +16,7 @@ import { formatLocalDateTimeIso, formatLocalDateYmd } from './recurrence-engine'
 import { ExtractionProvider } from '../ports/interfaces';
 import { validateExtractionResult } from '../security/privacy-guard';
 import { contentTokens } from './text-utils';
+import { repairSpokenSelfCorrections } from '../intent/speech-repair';
 
 const WEEKDAYS: Record<string, number> = {
   sunday: 0,
@@ -56,18 +57,25 @@ function addDays(base: Date, days: number): Date {
  * Normalizes real speech recognition artifacts (like "10:00 a.m.", "10 A.M", "Uh,")
  * for clean NLU parsing without mutating the user's raw saved transcript.
  */
-function normalizeSpeechForParsing(text: string): string {
-  return text
+export function normalizeSpeechForParsing(text: string): string {
+  const cleaned = text
     .replace(/\b(\d{1,2}(?::\d{2})?)\s*a\.?\s*m\.?(?=\s|[.,!?]|$)/gi, '$1 am')
     .replace(/\b(\d{1,2}(?::\d{2})?)\s*p\.?\s*m\.?(?=\s|[.,!?]|$)/gi, '$1 pm')
     .replace(/,?\s*\b(?:uh|um|umm|uhh|er)\b,?/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+  return repairSpokenSelfCorrections(cleaned);
 }
 
 function parseTimeOfDay(text: string): { hour: number; minute: number } | null {
-  const m = text.match(/\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)\b/i);
-  if (m) {
+  const normalized = normalizeSpeechForParsing(text);
+  // Use the rightmost explicit clock time in a clause so spoken self-corrections
+  // ("at 5 pm, actually no at 7.30 pm") naturally resolve to the corrected time.
+  const ampmMatches = Array.from(
+    normalized.matchAll(/\b(?:at\s+)?(\d{1,2})(?:[:.](\d{2}))?\s*(a\.?m\.?|p\.?m\.?)\b/gi)
+  );
+  for (let i = ampmMatches.length - 1; i >= 0; i -= 1) {
+    const m = ampmMatches[i]!;
     let hour = Number(m[1]);
     const minute = m[2] ? Number(m[2]) : 0;
     const meridiem = m[3]!.replace(/\./g, '').toLowerCase();
@@ -77,8 +85,9 @@ function parseTimeOfDay(text: string): { hour: number; minute: number } | null {
       return { hour, minute };
     }
   }
-  const m24 = text.match(/\bat\s+(\d{1,2}):(\d{2})\b/i);
-  if (m24) {
+  const m24Matches = Array.from(normalized.matchAll(/\bat\s+(\d{1,2})[:.](\d{2})\b/gi));
+  for (let i = m24Matches.length - 1; i >= 0; i -= 1) {
+    const m24 = m24Matches[i]!;
     const hour = Number(m24[1]);
     const minute = Number(m24[2]);
     if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
@@ -88,7 +97,7 @@ function parseTimeOfDay(text: string): { hour: number; minute: number } | null {
   return null;
 }
 
-interface ParsedTemporal {
+export interface ParsedTemporal {
   dueDate: string | null; // YYYY-MM-DD
   triggerAt: string | null; // YYYY-MM-DDTHH:MM:00 (local wall-clock time!)
   hasExplicitTime: boolean;
@@ -133,7 +142,7 @@ function parseRelativeMinutes(lower: string): { totalMinutes: number; rawPhrase:
   return null;
 }
 
-function parseTemporal(text: string, now: Date): ParsedTemporal {
+export function parseTemporal(text: string, now: Date): ParsedTemporal {
   const lower = text.toLowerCase();
   const time = parseTimeOfDay(text);
 
@@ -349,7 +358,7 @@ interface ParsedLocationTrigger {
   rawPhrase: string;
 }
 
-function parseLocationTrigger(
+export function parseLocationTrigger(
   text: string,
   savedPlaces: readonly SavedPlace[]
 ): ParsedLocationTrigger | null {
@@ -453,7 +462,7 @@ function parseListAddition(text: string): ExtractedListAdditionDraft | null {
   const rawItems = match[1]!.trim();
   const rawListName = match[2]!.trim();
   const items = rawItems
-    .split(/\s*,\s*|\s+and\s+|\s*&\s*/i)
+    .split(/\s*,\s*and\s+|\s*,\s*&\s*|\s*,\s*|\s+and\s+|\s*&\s*/i)
     .map((item) => item.replace(/^(?:some|a|an|the)\s+/i, '').replace(/[.!?]+$/, '').trim())
     .filter((item) => item.length > 0);
   if (items.length === 0) return null;
@@ -530,7 +539,7 @@ export function splitIntoClauses(text: string): string[] {
   const clauses: string[] = [];
   for (const sentence of sentences) {
     const parts = sentence.split(
-      /(?:,\s*|\s+)(?=(?:also\s+(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:remind\s+me|set\s+a\s+reminder|add\s+|put\s+)|and\s+also\s+|oh\s+and\s+|and\s+(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?remind\s+me\b|and\s+(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:add|put)\s+.+?\s+(?:to|on|onto|in|into)\s+(?:my|the|our)?\s*[a-z0-9\s-]+\s+list\b|plus\s+remind\s+me\b))/i
+      /(?:,\s*|\s+)(?=(?:also\s+(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:remind\s+me|set\s+a\s+reminder|add\s+|put\s+)|and\s+also\s+|oh\s+and\s+|and\s+(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?remind\s+me\b|and\s+(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:add|put)\s+.+?\s+(?:to|on|onto|in|into)\s+(?:my|the|our)?\s*[a-z0-9\s-]+\s+list\b|and\s+(?:[A-Z][a-zA-Z-]+(?:\s+[A-Z][a-zA-Z-]+)?|he|she|they)\s+(?:told|asked)\s+me\s+to\b|plus\s+remind\s+me\b))/i
     );
     for (const part of parts) {
       const cleaned = part
@@ -542,12 +551,22 @@ export function splitIntoClauses(text: string): string[] {
   return clauses.length > 0 ? clauses : [text];
 }
 
-function cleanActionTitle(raw: string): string {
+export function cleanActionTitle(raw: string): string {
   const normalized = normalizeSpeechForParsing(raw);
   const trimmed = normalized
     .replace(/^.*?\bi\s+promised\s+[A-Z][a-z]+\s+(?:that\s+)?i\s+would\s+/i, '')
+    .replace(/^.*?\b(?:told|asked|reminded)\s+me\s+to\s+/i, '')
     .replace(
-      /^(?:also\s+|oh\s+and\s+)?(?:remind\s+me\s+(?:in\s+(?:\d+|a|an|half\s+an|one|two|three)\s*(?:hours?|hrs?|minutes?|mins?|min)(?:\s*(?:and\s*)?\d+\s*(?:minutes?|mins?))?\s+)?(?:to\s+)?|i\s+want\s+to\s+|i'd\s+like\s+to\s+|i\s+would\s+like\s+to\s+|i\s+plan\s+to\s+|i'm\s+going\s+to\s+|i\s+need\s+to\s+|i\s+should\s+|i\s+have\s+to\s+|i\s+must\s+|i\s+promised\s+[A-Z][a-z]+\s+(?:that\s+)?i\s+would\s+|please\s+)/i,
+      /^(?:(?:so|well|okay|ok|hey|actually|by\s+the\s+way|for\s+example|also|oh\s+and|and\s+also)\s*,?\s*)+/i,
+      ''
+    )
+    .replace(/^(?:at\s+\d{1,2}(?:[:.]\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\s*,?\s*)/i, '')
+    .replace(
+      /^(?:(?:one|first|second|third|another|the\s+other)\s+(?:task|one|item|thing)?\s*(?:is|was)\s+to\s+)/i,
+      ''
+    )
+    .replace(
+      /^(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+|also\s+)?)?(?:set\s+a\s+reminder\s+(?:to\s+)?(?:remind\s+me\s+(?:to\s+)?)?|remind\s+me\s+(?:in\s+(?:\d+|a|an|half\s+an|one|two|three)\s*(?:hours?|hrs?|minutes?|mins?|min)(?:\s*(?:and\s*)?\d+\s*(?:minutes?|mins?))?\s+)?(?:to\s+)?|i\s+want\s+to\s+|i'd\s+like\s+to\s+|i\s+would\s+like\s+to\s+|i\s+plan\s+to\s+|i'm\s+going\s+to\s+|i\s+need\s+to\s+|i\s+should\s+|i\s+have\s+to\s+|i\s+must\s+|i\s+promised\s+[A-Z][a-z]+\s+(?:that\s+)?i\s+would\s+|please\s+)/i,
       ''
     )
     .replace(
@@ -559,15 +578,16 @@ function cleanActionTitle(raw: string): string {
       ''
     )
     .replace(
-      /,?\s*(?:tomorrow|today|next\s+weekend|next\s+week|sometime\s+soon)\s*(?:,?\s*at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm))?/gi,
+      /,?\s*(?:tomorrow|today|next\s+weekend|next\s+week|sometime\s+soon)\s*(?:,?\s*at\s+\d{1,2}(?:[:.]\d{2})?\s*(?:a\.?m\.?|p\.?m\.?))?/gi,
       ''
     )
     .replace(
-      /,?\s*(?:on\s+)?(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday)\s*(?:,?\s*at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm))?/gi,
+      /,?\s*(?:on\s+)?(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday)\s*(?:,?\s*at\s+\d{1,2}(?:[:.]\d{2})?\s*(?:a\.?m\.?|p\.?m\.?))?/gi,
       ''
     )
-    .replace(/,?\s*at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/gi, '')
+    .replace(/,?\s*\bat\s+\d{1,2}(?:[:.]\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\b/gi, '')
     .replace(/\s+(?:when\s+i\s+(?:get|reach|arrive|leave).*|by\s+\w+|before\s+\w+)\.?$/i, '')
+    .trim()
     .replace(/^(?:to)\s+/i, '')
     .replace(/\s*\.\s*(?=to\s+)/gi, ' ')
     .replace(/\s*,\s*/g, ' ')
@@ -580,19 +600,60 @@ function cleanActionTitle(raw: string): string {
   return capitalized.length > 76 ? `${capitalized.slice(0, 73)}...` : capitalized;
 }
 
-/** Explicit personal-intent cues (e.g. "I need to...", "don't forget to...", "it's a task...") */
+/** Explicit personal-intent cues (e.g. "I need to...", "don't forget to...", "he told me to...") */
 const EXPLICIT_TASK_INTENT_RE =
-  /\b(i\s+need\s+to|i\s+want\s+to|i'd\s+like\s+to|i\s+plan\s+to|i'm\s+going\s+to|i\s+should|i\s+have\s+to|i\s+must|don't\s+forget\s+to|remember\s+to|it(?:'s|\s+is)\s+a\s+task\b|todo:|task:)/i;
+  /\b(i\s+need\s+to|i\s+want\s+to|i'd\s+like\s+to|i\s+plan\s+to|i'm\s+going\s+to|i\s+should|i\s+have\s+to|i\s+must|don't\s+forget\s+to|remember\s+to|told\s+me\s+to|asked\s+me\s+to|it(?:'s|\s+is)\s+a\s+task\b|todo:|task:)/i;
 
 /** Direct action verbs & everyday chores (e.g. "pick out the trash", "take out garbage", "buy milk") */
 const DIRECT_ACTION_VERB_RE =
-  /\b(buy|call|send|finish|schedule|discuss|clean|wash|wipe|tidy|organize|fix|repair|replace|check|order|pay|cancel|renew|book|return|cook|water|feed|charge|pack|prepare|submit|update|reply\s+to|follow\s+up|pick\s+up|pick\s+out|take\s+out|throw\s+out|throw\s+away|drop\s+off|put\s+away|talk\s+to|meet)\s+\w+/i;
+  /\b(buy|call|send|finish|schedule|discuss|clean|wash|wipe|tidy|organize|fix|repair|replace|check|order|pay|cancel|renew|book|return|cook|water|feed|charge|pack|prepare|submit|update|apply|reply(?:\s+to)?|follow\s+up|pick\s+up|pick\s+out|take\s+out|throw\s+out|throw\s+away|drop\s+off|put\s+away|talk\s+to|meet|write|move)\s+\w+/i;
 
 /** Implicit time-sensitive cues (e.g. "vegetables are spoiling in the fridge", "running out of milk") */
 const IMPLICIT_URGENT_ACTION_RE =
   /\b(spoiling|going\s+bad|rotting|expiring|about\s+to\s+expire|running\s+(?:low|out)|almost\s+out\s+of|needs?\s+(?:fixing|cleaning|washing|replacing|charging|refilling|to\s+be\s+\w+))\b/i;
 
+/**
+ * Detects discourse-framing / meta-container sentences that announce upcoming tasks
+ * without naming a concrete action (e.g. "I have two tasks that I need to track",
+ * "I have a few tasks running which I have to submit", "Here are a couple things to do").
+ */
+export function isMetaTaskFramingClause(text: string): boolean {
+  const lower = text
+    .trim()
+    .toLowerCase()
+    .replace(
+      /^(?:(?:uh|um|so|well|okay|ok|actually|hey|like|basically|you\s+know)\s*,?\s*)+/i,
+      ''
+    );
+  return (
+    /^(?:i\s+have|we\s+have|there\s+(?:are|is)|here\s+(?:are|is))\s+(?:a\s+few|a\s+couple(?:\s+of)?|some|several|many|two|three|four|five|\d+)\s+(?:tasks?|todos?|to-?dos?|items?|things?|reminders?)\b/.test(
+      lower
+    ) &&
+    !/\bto\s+(?:buy|call|send|pay|apply|reply|email|write|fix|book|clean|pack|renew|cancel|order|schedule|review|meet|take|move)\b/.test(
+      lower
+    )
+  );
+}
+
+/**
+ * Tense-aware upcoming event check: matches future/scheduled meetings & appointments
+ * while rejecting past-tense recaps ("I had a meeting with Karl", "we met with Priya").
+ */
+function isUpcomingEventText(lower: string): boolean {
+  const hasEventNoun =
+    /\b(meet\s+(?:my|with|up\s+with|[a-z]+)|meeting\s+with|talk\s+to\s+(?:my|[a-z]+)|catch\s+up\s+with|dinner\s+with|lunch\s+with|flight\s+to|appointment\s+at|conference\s+on)\b/i.test(
+      lower
+    );
+  if (!hasEventNoun) return false;
+  const isPastRecap =
+    /\b(?:i|we)\s+(?:had|just\s+had)\s+(?:a\s+)?(?:meeting|dinner|lunch|call|chat|appointment)\b|\b(?:i|we)\s+(?:met|talked|spoke)\s+(?:with|to)\b/i.test(
+      lower
+    );
+  return !isPastRecap;
+}
+
 function isActionableTaskText(lower: string): boolean {
+  if (isMetaTaskFramingClause(lower)) return false;
   return (
     EXPLICIT_TASK_INTENT_RE.test(lower) ||
     DIRECT_ACTION_VERB_RE.test(lower) ||
@@ -687,10 +748,7 @@ export class LocalNluExtractor implements ExtractionProvider {
         text
       );
     const isReminderRequest = /\bremind\s+me\b/i.test(lower) || location !== null;
-    const isEvent =
-      /\b(meet\s+(?:my|with|up\s+with|[a-z]+)|meeting\s+with|talk\s+to\s+(?:my|[a-z]+)|catch\s+up\s+with|dinner\s+with|lunch\s+with|flight\s+to|appointment\s+at|conference\s+on)\b/i.test(
-        lower
-      );
+    const isEvent = isUpcomingEventText(lower);
     const isFact =
       /\b(passport|wifi\s+password|serial\s+number|blood\s+type|license|born\s+on|address\s+is|code\s+is|parked\s+(?:at|in|on|near)|parking\s+(?:spot|bay|level|pillar|lot)|locker\s+(?:pin|code|number)|pin\s+is|gate\s+code|door\s+code|passcode|plate\s+number|room\s+number|seat\s+number|shoe\s+size|shirt\s+size|allergic\s+to)\b/i.test(
         lower
@@ -742,10 +800,7 @@ export class LocalNluExtractor implements ExtractionProvider {
         /\b(thinking\s+about\s+creating|idea\b|what\s+if\s+we|concept\b|brainstorm|could\s+be\s+integrated|cool\s+present\s+idea|business\s+idea)\b/i.test(
           clause
         );
-      const cIsEvent =
-        /\b(meet\s+(?:my|with|up\s+with|[a-z]+)|meeting\s+with|talk\s+to\s+(?:my|[a-z]+)|catch\s+up\s+with|dinner\s+with|lunch\s+with|flight\s+to|appointment\s+at|conference\s+on)\b/i.test(
-          cLower
-        );
+      const cIsEvent = isUpcomingEventText(cLower);
       const cIsTaskStatement = isActionableTaskText(cLower);
       const cIsFact =
         /\b(passport|wifi\s+password|serial\s+number|blood\s+type|license|born\s+on|address\s+is|code\s+is|parked\s+(?:at|in|on|near)|parking\s+(?:spot|bay|level|pillar|lot)|locker\s+(?:pin|code|number)|pin\s+is|gate\s+code|door\s+code|passcode|plate\s+number|room\s+number|seat\s+number)\b/i.test(
@@ -818,7 +873,7 @@ export class LocalNluExtractor implements ExtractionProvider {
         }
         secondaryCategories.add('reminder');
         secondaryCategories.add('task');
-      } else if (/\bremind\s+me\b/i.test(cLower)) {
+      } else if (/\b(?:remind\s+me|set\s+(?:a|an)\s+(?:reminder|alarm)|add\s+a\s+reminder)\b/i.test(cLower)) {
         const actionTitle = cleanActionTitle(clause);
         const needsClarification = cTemporal.isAmbiguous || cTemporal.triggerAt === null;
         const clarificationPrompt = needsClarification

@@ -12,7 +12,7 @@ const PRIVATE_IP_PATTERNS = [
 ];
 
 /**
- * Ensures local-only engines (like Local Kev) can NEVER accidentally leak
+ * Ensures local-only endpoints can NEVER accidentally leak
  * private notes to a public internet domain.
  */
 export function assertLocalPrivateEndpoint(rawUrl: string): string {
@@ -30,7 +30,7 @@ export function assertLocalPrivateEndpoint(rawUrl: string): string {
   const isPrivate = PRIVATE_IP_PATTERNS.some((re) => re.test(host));
   if (!isPrivate) {
     throw new CloudConsentRequiredError(
-      `Local Kev blocked non-private host "${host}". Only loopback/LAN addresses are allowed in local mode.`
+      `Local mode blocked non-private host "${host}". Only loopback/LAN addresses are allowed in local mode.`
     );
   }
   return trimmed;

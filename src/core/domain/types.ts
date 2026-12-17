@@ -351,6 +351,8 @@ export interface ExtractionResult {
   readonly clarifications: readonly ClarificationRequest[];
   readonly listAddition?: ExtractedListAdditionDraft;
   readonly listMutation?: ExtractedListMutationDraft;
+  /** Structured list additions embedded inside a mixed-intent note (e.g. reminder + grocery list) */
+  readonly embeddedListAdditions?: readonly ExtractedListAdditionDraft[];
   readonly origin: ProcessingOrigin;
 }
 

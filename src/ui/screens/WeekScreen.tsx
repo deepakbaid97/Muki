@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import type { ReminderItem } from '../../core/domain/types';
 import { formatRecurrenceBadge } from '../../core/engines/recurrence-engine';
+import { resolveReminderBodyPress } from '../../core/usecases/week-reminder-actions';
 import { useMuki } from '../context/MukiContext';
 import { CARD_SHADOW } from '../theme/tokens';
 
@@ -28,6 +30,7 @@ export function WeekScreen() {
     service,
     refreshAll,
     openMemoryDetail,
+    setReviewSheetOpen,
     setSettingsOpen,
     showToast,
   } = useMuki();
@@ -54,11 +57,23 @@ export function WeekScreen() {
   };
 
   const handleCompleteReminder = async (id: string) => {
+    if (Platform.OS !== 'web') {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    }
     const target = reminders.find((r) => r.id === id);
     const wasRecurring = Boolean(target && target.recurrence !== 'none');
     await service.completeReminder(id);
     await refreshAll();
     showToast(wasRecurring ? 'Done · scheduled next occurrence' : 'Reminder completed');
+  };
+
+  const handleOpenReminder = (rem: ReminderItem) => {
+    const action = resolveReminderBodyPress(rem);
+    if (action.kind === 'open_memory') {
+      openMemoryDetail(action.memoryId);
+    } else if (action.kind === 'open_review') {
+      setReviewSheetOpen(true);
+    }
   };
 
   const handleSnoozeReminder = async (id: string) => {
@@ -285,6 +300,18 @@ export function WeekScreen() {
           activeReminders.slice(0, 5).map((rem, idx) => {
             const isLoc = rem.triggerType === 'location';
             const needsHome = rem.status === 'needs_clarification' && isLoc;
+            const timeLabel = (() => {
+              const rb = formatRecurrenceBadge(rem.recurrence, rem.triggerAt);
+              const when = rem.triggerAt
+                ? new Date(rem.triggerAt).toLocaleDateString('en-US', {
+                    weekday: 'short',
+                    hour: 'numeric',
+                    minute: '2-digit',
+                  })
+                : 'Unscheduled';
+              return rb ? `↻ ${rb} · ${when}` : when;
+            })();
+
             return (
               <View
                 key={rem.id}
@@ -293,16 +320,19 @@ export function WeekScreen() {
                   idx > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.border },
                 ]}
               >
-                {isLoc && (
-                  <Ionicons
-                    name="location-outline"
-                    size={16}
-                    color={needsHome ? c.terracotta : c.accent}
-                  />
-                )}
                 <Pressable
-                  style={{ flex: 1 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Complete ${rem.title}`}
                   onPress={() => handleCompleteReminder(rem.id)}
+                  hitSlop={8}
+                  style={[styles.checkCircle, { borderColor: c.borderStrong }]}
+                />
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open ${rem.title}`}
+                  style={styles.remBody}
+                  onPress={() => handleOpenReminder(rem)}
                 >
                   <Text
                     numberOfLines={1}
@@ -310,11 +340,39 @@ export function WeekScreen() {
                   >
                     {rem.title}
                   </Text>
+                  <View style={styles.remMetaRow}>
+                    {isLoc && (
+                      <Ionicons
+                        name="location-outline"
+                        size={12}
+                        color={needsHome ? c.terracotta : c.accent}
+                      />
+                    )}
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.timeMetaText,
+                        {
+                          color: needsHome ? c.terracotta : c.textSecondary,
+                          fontFamily: f.sansRegular,
+                        },
+                      ]}
+                    >
+                      {isLoc
+                        ? needsHome
+                          ? `Confirm ${rem.placeLabel ?? 'Home'}`
+                          : `At ${rem.placeLabel ?? 'Home'}`
+                        : timeLabel}
+                    </Text>
+                  </View>
                 </Pressable>
 
                 {needsHome ? (
                   <Pressable
-                    onPress={() => handleCompleteReminder(rem.id)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Confirm ${rem.title}`}
+                    onPress={() => handleOpenReminder(rem)}
+                    hitSlop={6}
                     style={[styles.actionPill, { backgroundColor: c.surfaceElevated }]}
                   >
                     <Text
@@ -323,50 +381,28 @@ export function WeekScreen() {
                         { color: c.textPrimary, fontFamily: f.sansSemiBold },
                       ]}
                     >
-                      Done
+                      Confirm
                     </Text>
                   </Pressable>
                 ) : (
-                  <View style={styles.timeMetaRow}>
-                    {!isLoc && (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`Snooze ${rem.title} by 1 hour`}
-                        onPress={() => handleSnoozeReminder(rem.id)}
-                        hitSlop={6}
-                        style={[styles.actionPill, { backgroundColor: c.surfaceElevated }]}
-                      >
-                        <Text
-                          style={[
-                            styles.actionPillText,
-                            { color: c.textSecondary, fontFamily: f.sansMedium },
-                          ]}
-                        >
-                          +1h
-                        </Text>
-                      </Pressable>
-                    )}
-                    <Text
-                      style={[
-                        styles.timeMetaText,
-                        { color: c.textSecondary, fontFamily: f.sansRegular },
-                      ]}
+                  !isLoc && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Snooze ${rem.title} by 1 hour`}
+                      onPress={() => handleSnoozeReminder(rem.id)}
+                      hitSlop={6}
+                      style={[styles.actionPill, { backgroundColor: c.surfaceElevated }]}
                     >
-                      {isLoc
-                        ? `At ${rem.placeLabel ?? 'Home'}`
-                        : (() => {
-                            const rb = formatRecurrenceBadge(rem.recurrence, rem.triggerAt);
-                            const when = rem.triggerAt
-                              ? new Date(rem.triggerAt).toLocaleDateString('en-US', {
-                                  weekday: 'short',
-                                  hour: 'numeric',
-                                  minute: '2-digit',
-                                })
-                              : 'Unscheduled';
-                            return rb ? `↻ ${rb} · ${when}` : when;
-                          })()}
-                    </Text>
-                  </View>
+                      <Text
+                        style={[
+                          styles.actionPillText,
+                          { color: c.textSecondary, fontFamily: f.sansMedium },
+                        ]}
+                      >
+                        +1h
+                      </Text>
+                    </Pressable>
+                  )
                 )}
               </View>
             );
@@ -515,8 +551,17 @@ const styles = StyleSheet.create({
   remRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 12,
     paddingVertical: 14,
+  },
+  remBody: {
+    flex: 1,
+    gap: 3,
+  },
+  remMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
   },
   actionPill: {
     paddingVertical: 6,
@@ -525,11 +570,6 @@ const styles = StyleSheet.create({
   },
   actionPillText: {
     fontSize: 12,
-  },
-  timeMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
   },
   timeMetaText: {
     fontSize: 12,
