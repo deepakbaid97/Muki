@@ -1,6 +1,6 @@
 # Muki — Complete Feature Reference & User Guide
 
-> **Version:** 1.0.0  
+> **Version:** 1.1.0  
 > **Architecture:** 100% Local-First · Offline by Default · No Account Required · Zero Ads or Trackers
 
 Muki is a calm, private, voice-first personal memory and daily planning assistant. You capture thoughts by speaking or typing in seconds, and Muki organizes them locally on your phone into searchable memories, tasks, reminders, commitments, living lists, and linked context—without sending your notes to a cloud server.
@@ -46,7 +46,7 @@ The floating **Mic Orb** at the bottom-right corner is available from every tab:
 - Inside the capture overlay, you can switch between **Voice** and **Type** anytime.
 
 ### Voice Capture Controls & Reliability
-- **Strict Local-Only Speech Privacy:** Live OS dictation strictly enforces on-device recognition (`requiresOnDeviceRecognition: true`) and **never** falls back silently to cloud speech servers. If your phone does not support offline OS dictation, Muki clearly switches to **Local Audio** recording so you can still record offline and transcribe using downloaded **On-Device Whisper** models (or type/edit anytime).
+- **Strict Local-Only Speech Privacy & Seamless Local Audio Fallback:** Live OS dictation strictly enforces on-device recognition (`requiresOnDeviceRecognition: true`) and **never** falls back silently to cloud speech servers. If your phone does not support offline OS dictation—or if the Offline English pack is not yet downloaded and Android's speech recognizer fails immediately—Muki stops retrying at once and **automatically switches to direct local audio recording** (`expo-audio`) so your recording never breaks mid-thought. When **On-Device Whisper** is active, it transcribes the saved audio seamlessly on Save; otherwise Muki keeps your audio safely recorded and prompts you to download the offline pack or enable Whisper in Settings.
 - **Live waveform & live transcript:** Watch your words appear in real time when offline OS dictation is available.
 - **Pause & Resume:** Tap **Pause** mid-thought, take a breath, and tap **Resume** to keep going. Muki seamlessly stitches all recorded WAV segments into one continuous audio file with zero lost words.
 - **Instant Non-Blocking Save:** Tapping **Save** creates your memory draft immediately so you can get right back to your day, while Whisper transcription and extraction finish quietly in the background.
@@ -89,8 +89,12 @@ Whenever you save a voice or text thought, Muki's offline NLU engine automatical
 - **Create & Merge:** Saying *"Add milk and eggs to my grocery list"* (or *"Put chargers on my packing list"*) creates a **Living List** with an interactive checklist widget—and subsequent additions like *"Add coffee to my grocery list"* merge cleanly into that same list with deduplication.
 - **Voice Check-Off & Removal:** Say *"Bought milk"*, *"Got milk and bread"*, *"Check off milk on my grocery list"*, or *"Remove eggs from my grocery list"* via the Mic Orb to update your active list hands-free.
 
+### Dialect-Resilient & Entity-Aware Extraction
+- **Locale-Agnostic Time & Self-Correction Parsing:** Understands both colon and dot time formats (`4:15 am`, `4.15 am`, `6.30 p.m.`, `at 16.00`) and resolves mid-sentence spoken corrections (*"at 5 pm, actually no at 7.30 pm"*).
+- **Clean Task Decomposition:** Filters out framing preambles (*"I have two tasks I need to track"*), distinguishes past meeting recaps with follow-up directives (*"I had a meeting with Karl and he told me to..."*) from upcoming events, and uses entity-aware deduplication so separate tasks for different people are never merged together.
+
 ### Automatic Smart Links (Suggested Relations)
-Muki automatically detects connections across memories (shared people, projects, follow-ups, decisions) and surfaces them quietly in **Quick Review** so you can approve or dismiss links with one tap.
+Muki automatically detects connections across memories (shared people, projects, follow-ups, decisions) using corpus IDF-weighted topical overlap—filtering out generic productivity and temporal words (`task`, `tomorrow`, `meeting`) to prevent spurious links—and surfaces high-signal suggestions quietly in **Quick Review** so you can approve or dismiss them with one tap.
 
 ---
 
@@ -99,7 +103,7 @@ Muki automatically detects connections across memories (shared people, projects,
 When a voice or text note contains clear actionable structure, Muki automatically attaches lightweight, interactive **micro-widgets** right above the clean narrative transcript—and a **single mixed note can hold multiple widgets alongside your full text** (for example, a clinic follow-up note with both a *Daily Vitamin D Routine* widget and a *Shopping List* checklist widget).
 
 ### How Widget Selection Works
-- **Precision-first:** Muki only auto-attaches a widget when confidence is high (ignoring casual mentions or hypothetical talk about lists/apps).
+- **Precision-first & List-Intent Grounding:** Muki only auto-attaches a checklist widget when the transcript expresses explicit list/collection intent (ignoring casual mentions, meeting recaps with commas, people's names, or hypothetical talk about lists/apps).
 - **Quiet suggestions:** For moderate-confidence structures (such as 3+ typed bullet lines), Muki shows a dismissible 1-tap **"Turn into interactive checklist?"** chip instead of forcing a widget.
 - **Always in your control:** Tap **`×`** on any widget to remove it (your original transcript and audio are never deleted), or tap **`+ Add widget`** inside any memory to manually attach a **Checklist** or **Recurring Reminder**.
 
@@ -110,7 +114,7 @@ When a voice or text note contains clear actionable structure, Muki automaticall
 ### Recurring Routine & Quick Timer Widget
 - **Supported schedules:** `Daily` (*"every morning at 9 AM"*), `Weekdays` (*"every weekday at 8:30 AM"* — skips weekends automatically), `Weekly` (*"every Monday"*), `Every 2 wks` (*"every 2 weeks"*), `Monthly` (*"on the 1st of every month"* — safely clamps month-end dates), plus **Quick Relative Timers** (*"Remind me in 20 minutes to check the oven"*).
 - **True Repeating Notifications:** Schedules native repeating OS alerts (`DAILY`, `WEEKLY`, `MONTHLY`) and exact timers on Android & iOS.
-- **Auto-Advance on Completion:** Tapping **`Done · Next`** on a recurring reminder or task advances it to the next occurrence instead of closing it permanently.
+- **Auto-Advance & Bidirectional Sync:** Tapping **`Done · Next`** on a recurring reminder or task advances it to the next occurrence instead of closing it permanently. For one-off reminders, completing or reopening any linked **Reminder**, **Task**, or **Schedule Widget** keeps all three automatically in sync.
 - **1-Tap Snooze & Repeat Picker:** Snooze anytime by **`+15m`**, **`+1h`**, or **`Tomorrow 9 AM`**, or switch repeat frequency right inside the widget card.
 - **Location Reminders (Unavailable in Privacy-First Build):** Because Muki intentionally requests zero foreground or background GPS/location permissions, native geofence triggers are currently disabled. If you mention a place (e.g. *"when I get home"*), Muki saves the reminder under **Quick Review** with an honest explanation instead of faking an active geofence, so you can convert it to a time reminder or dismiss it.
 
@@ -134,7 +138,7 @@ Muki intentionally uses **only 3 calm tabs** so your home screen never feels lik
 ### 3. `Week` — 7-Day Load & Reminders
 - **7-Day Visual Rhythm Strip:** Tap any day to inspect its plan. Dots under each day show workload; terracotta dots flag **"Heavy day"** overload.
 - **Free Time Focus Selector (`1h` / `3h` / `5h`):** On Today, adjust how much free focus time you actually have and Muki dynamically scopes your recommended task list to fit that window.
-- **Interactive Completion & Quick Snooze:** Check off tasks or reminders (recurring routines auto-advance with `↻` badges) and tap **`+1h`** on any active time reminder to snooze it immediately.
+- **Interactive Tasks & Reminders:** In both Today's Plan and the Reminders card, tap the **left check circle** to complete an item (recurring routines auto-advance with `↻` badges), tap the **title or schedule** to open the full **Memory Detail** view, and tap **`+1h`** on any active time reminder to quick-snooze it.
 
 ---
 
@@ -143,7 +147,9 @@ Muki intentionally uses **only 3 calm tabs** so your home screen never feels lik
 ### Memory Detail Modal (Tap Any Memory)
 - **Audio Player:** Play/pause the original recorded voice note right inside the memory card.
 - **Companion Micro-Widgets Zone:** Interact with auto-detected or manually added **Checklists** and **Recurring Routines / Timers**, accept/dismiss quiet widget suggestions, or tap **`+ Add widget`**.
-- **Edit Title, Transcript & Category:** Edit anything manually and tap **Save**. When you fix a misspelled proper noun (e.g., `"Rahool"` → `"Rahul"`), Muki automatically learns it into your **Personal Vocabulary** and offers to update matching past memories too.
+- **Edit Title, Transcript & Category (Two-Tier Smart Sync):** Edit anything manually and tap **Save**:
+  - **Instant Auto-Sync:** Word/typo fixes and 1:1 title renames automatically propagate to linked tasks, reminders (including scheduled OS notification titles), and widgets (checklist items and schedule labels) with zero latency—while preserving checked items and snoozed state. When you fix a misspelled proper noun (e.g., `"Rahool"` → `"Rahul"`), Muki also learns it into your **Personal Vocabulary** and offers a 1-tap ripple fix for matching past memories (including their tasks, reminders, and widgets).
+  - **Smart Re-analyze Suggestion:** When an edit changes schedule/timing, list items, category, or substantial content, Muki shows a non-blocking **Re-analyze / Not now** banner so you can refresh extracted tasks and reminders in one tap without overwriting tweaks on minor edits.
 - **Re-transcribe & Regenerate:** For voice notes, re-run transcription (e.g., after downloading Whisper or adding custom vocabulary) or re-run extraction from the menu.
 - **Proper-Noun Corrections:** Inspect, accept, or undo auto-applied or suggested proper-noun corrections.
 - **Linked Tasks & Relations:** View and check off tasks extracted from this memory, or jump directly to linked memories.
