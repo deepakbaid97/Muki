@@ -40,6 +40,11 @@ import {
   resolvePortableAudioExtension,
   validatePortableBackupManifest,
 } from '../engines/backup-archive';
+import {
+  EditRegenerateReason,
+  analyzeMemoryEdit,
+  applyTextSubstitutions,
+} from '../engines/edit-sync-engine';
 import { GroundedAssistantEngine } from '../engines/grounded-assistant';
 import {
   ZipStreamWriter,
@@ -156,10 +161,20 @@ export interface LearnedNounUpdate {
   readonly createdNewEntry: boolean;
 }
 
+export interface EditMemorySyncSummary {
+  readonly updatedTaskCount: number;
+  readonly updatedReminderCount: number;
+  readonly updatedWidgetCount: number;
+  readonly shouldSuggestRegenerate: boolean;
+  readonly regenerateReason: EditRegenerateReason | null;
+  readonly regeneratePrompt: string | null;
+}
+
 export interface EditMemoryLearningOutcome {
   readonly memory: Memory;
   readonly learned: readonly LearnedNounUpdate[];
   readonly matchingOtherMemoryIds: readonly string[];
+  readonly sync: EditMemorySyncSummary;
 }
 
 export interface ResolveNounCorrectionOutcome {
@@ -1271,24 +1286,139 @@ export class MukiService {
       patch.title !== undefined ? patch.title.trim() || existing.title : existing.title;
     const updatedContent =
       patch.content !== undefined ? sanitizeUserText(patch.content) : existing.content;
+    const updatedCategory = patch.category ?? existing.category;
     const contentChanged = patch.content !== undefined && updatedContent !== existing.content;
     const titleChanged = patch.title !== undefined && updatedTitle !== existing.title;
+    const nowIso = this.deps.clock.nowIso();
+
+    const analysis = analyzeMemoryEdit({
+      previousTitle: existing.title,
+      nextTitle: updatedTitle,
+      previousContent: existing.content,
+      nextContent: updatedContent,
+      previousCategory: existing.category,
+      nextCategory: updatedCategory,
+      hasChecklistWidget: (existing.widgets ?? []).some(
+        (w) => w.type === 'checklist' && !w.dismissed
+      ),
+    });
+
+    const syncLabel = (current: string): { readonly text: string; readonly changed: boolean } => {
+      if (
+        analysis.titleSync &&
+        current.trim().toLowerCase() === analysis.titleSync.from.toLowerCase() &&
+        current !== analysis.titleSync.to
+      ) {
+        return { text: analysis.titleSync.to, changed: true };
+      }
+      if (analysis.substitutions.length > 0) {
+        const rep = applyTextSubstitutions(current, analysis.substitutions);
+        if (rep.count > 0) return { text: rep.text, changed: true };
+      }
+      return { text: current, changed: false };
+    };
+
+    let updatedWidgetCount = 0;
+    const nextWidgets = existing.widgets
+      ? existing.widgets.map((widget) => {
+          if (widget.type === 'checklist') {
+            let widgetChanged = false;
+            const nameRep = applyTextSubstitutions(widget.data.listName, analysis.substitutions);
+            if (nameRep.count > 0) widgetChanged = true;
+            const nextItems = widget.data.items.map((item) => {
+              const itemRep = applyTextSubstitutions(item.text, analysis.substitutions);
+              if (itemRep.count > 0) {
+                widgetChanged = true;
+                return { ...item, text: itemRep.text };
+              }
+              return item;
+            });
+            if (!widgetChanged) return widget;
+            updatedWidgetCount += 1;
+            return {
+              ...widget,
+              data: {
+                ...widget.data,
+                listName: nameRep.text,
+                items: nextItems,
+              },
+              updatedAt: nowIso,
+            };
+          }
+          if (widget.type === 'schedule') {
+            const labelRep = syncLabel(widget.data.label);
+            if (!labelRep.changed) return widget;
+            updatedWidgetCount += 1;
+            return {
+              ...widget,
+              data: {
+                ...widget.data,
+                label: labelRep.text,
+              },
+              updatedAt: nowIso,
+            };
+          }
+          return widget;
+        })
+      : undefined;
 
     const updated: Memory = {
       ...existing,
       title: updatedTitle,
       content: updatedContent,
-      category: patch.category ?? existing.category,
+      category: updatedCategory,
       categorySource: patch.category ? 'user' : existing.categorySource,
       aiSummary: contentChanged ? null : existing.aiSummary,
       aiKeywords: contentChanged
         ? Array.from(new Set(contentTokens(updatedContent))).slice(0, 12)
         : existing.aiKeywords,
+      ...(nextWidgets !== undefined ? { widgets: nextWidgets } : {}),
       needsReview: patch.needsReview ?? existing.needsReview,
-      updatedAt: this.deps.clock.nowIso(),
+      updatedAt: nowIso,
     };
     await this.deps.repo.saveMemory(updated);
     this.indexCoordinator?.enqueueIndexMemory(updated).catch(() => {});
+
+    // Tier 1: Deterministically propagate word/title fixes to linked tasks & reminders
+    let updatedTaskCount = 0;
+    let updatedReminderCount = 0;
+    if (analysis.titleSync || analysis.substitutions.length > 0) {
+      const [allTasks, allReminders] = await Promise.all([
+        this.deps.repo.listTasks({ includeDemo: existing.isDemoData }),
+        this.deps.repo.listReminders({ includeDemo: existing.isDemoData }),
+      ]);
+
+      for (const task of allTasks) {
+        if (task.sourceMemoryId !== memoryId || task.status === 'cancelled') continue;
+        const rep = syncLabel(task.title);
+        if (!rep.changed) continue;
+        await this.deps.repo.saveTask({
+          ...task,
+          title: rep.text,
+          updatedAt: nowIso,
+        });
+        updatedTaskCount += 1;
+      }
+
+      for (const rem of allReminders) {
+        if (rem.sourceMemoryId !== memoryId || rem.status === 'dismissed') continue;
+        const rep = syncLabel(rem.title);
+        if (!rep.changed) continue;
+        const nextRem: ReminderItem = {
+          ...rem,
+          title: rep.text,
+          updatedAt: nowIso,
+        };
+        await this.deps.repo.saveReminder(nextRem);
+        if (
+          nextRem.triggerType === 'time' &&
+          (nextRem.status === 'active' || nextRem.status === 'snoozed')
+        ) {
+          await this.deps.notifications.scheduleReminder(nextRem);
+        }
+        updatedReminderCount += 1;
+      }
+    }
 
     const learned: LearnedNounUpdate[] = [];
     const matchingOtherMemoryIds = new Set<string>();
@@ -1340,6 +1470,14 @@ export class MukiService {
       memory: updated,
       learned,
       matchingOtherMemoryIds: Array.from(matchingOtherMemoryIds),
+      sync: {
+        updatedTaskCount,
+        updatedReminderCount,
+        updatedWidgetCount,
+        shouldSuggestRegenerate: analysis.shouldSuggestRegenerate,
+        regenerateReason: analysis.regenerateReason,
+        regeneratePrompt: analysis.regeneratePrompt,
+      },
     };
   }
 
@@ -1610,9 +1748,10 @@ export class MukiService {
 
     const nowIso = this.deps.clock.nowIso();
     const allowedSet = memoryIds ? new Set(memoryIds) : null;
-    const [memories, tasks] = await Promise.all([
+    const [memories, tasks, reminders] = await Promise.all([
       this.deps.repo.listMemories({ includeDemo: false }),
       this.deps.repo.listTasks({ includeDemo: false }),
+      this.deps.repo.listReminders({ includeDemo: false }),
     ]);
 
     let updatedCount = 0;
@@ -1631,12 +1770,38 @@ export class MukiService {
           : c
       );
 
+      const nextWidgets = m.widgets?.map((widget) => {
+        if (widget.type === 'checklist') {
+          const nameRep = replaceTermCaseInsensitive(widget.data.listName, cleanAlias, cleanCanonical);
+          let changed = nameRep.count > 0;
+          const items = widget.data.items.map((item) => {
+            const rep = replaceTermCaseInsensitive(item.text, cleanAlias, cleanCanonical);
+            if (rep.count > 0) {
+              changed = true;
+              return { ...item, text: rep.text };
+            }
+            return item;
+          });
+          return changed
+            ? { ...widget, data: { ...widget.data, listName: nameRep.text, items }, updatedAt: nowIso }
+            : widget;
+        }
+        if (widget.type === 'schedule') {
+          const rep = replaceTermCaseInsensitive(widget.data.label, cleanAlias, cleanCanonical);
+          return rep.count > 0
+            ? { ...widget, data: { ...widget.data, label: rep.text }, updatedAt: nowIso }
+            : widget;
+        }
+        return widget;
+      });
+
       const updated: Memory = {
         ...m,
         title: titleRep.text,
         content: contentRep.text,
         aiKeywords: Array.from(new Set(contentTokens(contentRep.text))).slice(0, 12),
         ...(m.nounCorrections ? { nounCorrections: nextCorrections } : {}),
+        ...(nextWidgets ? { widgets: nextWidgets } : {}),
         updatedAt: nowIso,
       };
       await this.deps.repo.saveMemory(updated);
@@ -1650,6 +1815,21 @@ export class MukiService {
       const titleRep = replaceTermCaseInsensitive(task.title, cleanAlias, cleanCanonical);
       if (titleRep.count > 0) {
         await this.deps.repo.saveTask({ ...task, title: titleRep.text, updatedAt: nowIso });
+      }
+    }
+
+    for (const rem of reminders) {
+      if (!rem.sourceMemoryId || !updatedMemIds.has(rem.sourceMemoryId)) continue;
+      const titleRep = replaceTermCaseInsensitive(rem.title, cleanAlias, cleanCanonical);
+      if (titleRep.count > 0) {
+        const nextRem: ReminderItem = { ...rem, title: titleRep.text, updatedAt: nowIso };
+        await this.deps.repo.saveReminder(nextRem);
+        if (
+          nextRem.triggerType === 'time' &&
+          (nextRem.status === 'active' || nextRem.status === 'snoozed')
+        ) {
+          await this.deps.notifications.scheduleReminder(nextRem);
+        }
       }
     }
 
