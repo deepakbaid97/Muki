@@ -105,6 +105,7 @@ const ExtractionResultSchema = z.object({
   clarifications: z.array(ClarificationSchema).max(10),
   listAddition: ListAdditionDraftSchema.optional(),
   listMutation: ListMutationDraftSchema.optional(),
+  embeddedListAdditions: z.array(ListAdditionDraftSchema).max(5).optional(),
   origin: OriginSchema,
 });
 

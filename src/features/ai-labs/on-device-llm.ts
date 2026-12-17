@@ -1,9 +1,15 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 import { nativeModelGovernor } from '../../adapters/native/model-resource-governor';
-import { buildClassificationPrompt, parseValidatedLlmJson } from './cloud-llm-adapter';
+import {
+  STRUCTURED_INTENT_JSON_SCHEMA,
+  STRUCTURED_INTENT_SYSTEM_PROMPT,
+  StructuredIntentPlan,
+  buildStructuredIntentPrompt,
+  parseStructuredIntentJson,
+} from '../../core/intent';
 import { validateCustomGgufUrl } from './security-policy';
-import { LlmClassificationSuggestion, OnDeviceLlmModelId } from './types';
+import { OnDeviceLlmModelId } from './types';
 
 export interface OnDeviceLlmModelSpec {
   readonly id: Exclude<OnDeviceLlmModelId, 'custom'>;
@@ -15,14 +21,14 @@ export interface OnDeviceLlmModelSpec {
 }
 
 /**
- * Curated free, open-weights quantized GGUF models for 100% offline on-phone experimentation.
+ * Curated free, open-weights quantized GGUF models for 100% offline on-phone intent extraction.
  */
 export const ON_DEVICE_LLM_MODELS: readonly OnDeviceLlmModelSpec[] = [
   {
     id: 'qwen2.5-0.5b',
     label: 'Qwen 2.5 0.5B (Fastest)',
     sizeLabel: '395 MB',
-    description: 'Tiny, fast on-device classifier for tasks, ideas, and implicit intent.',
+    description: 'Tiny, fast on-device intent engine for tasks, lists, reminders, and ideas.',
     filename: 'qwen2.5-0.5b-instruct-q4_k_m.gguf',
     url: 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf',
   },
@@ -30,7 +36,7 @@ export const ON_DEVICE_LLM_MODELS: readonly OnDeviceLlmModelSpec[] = [
     id: 'gemma3-1b',
     label: 'Gemma 3 1B (Balanced)',
     sizeLabel: '720 MB',
-    description: 'Strong everyday understanding & cleaner titles on-device.',
+    description: 'Strong everyday understanding & multi-intent extraction on-device.',
     filename: 'gemma-3-1b-it-Q4_K_M.gguf',
     url: 'https://huggingface.co/bartowski/google_gemma-3-1b-it-GGUF/resolve/main/google_gemma-3-1b-it-Q4_K_M.gguf',
   },
@@ -49,7 +55,15 @@ interface LlamaContextLike {
     messages: { role: string; content: string }[];
     n_predict?: number;
     temperature?: number;
-    response_format?: { type: 'json_object' | 'text' };
+    response_format?: {
+      type: 'json_object' | 'json_schema' | 'text';
+      json_schema?: {
+        name?: string;
+        strict?: boolean;
+        schema: Record<string, unknown>;
+      };
+      schema?: Record<string, unknown>;
+    };
   }): Promise<{ text?: string; content?: string }>;
   release(): Promise<void>;
 }
@@ -217,7 +231,7 @@ export async function eraseAllLabsModels(): Promise<void> {
 export async function classifyWithOnDeviceLlm(
   text: string,
   modelId: OnDeviceLlmModelId
-): Promise<LlmClassificationSuggestion | null> {
+): Promise<StructuredIntentPlan | null> {
   const llama = loadLlamaRn();
   if (!llama || !isLabsModelDownloaded(modelId)) return null;
 
@@ -231,7 +245,7 @@ export async function classifyWithOnDeviceLlm(
       await releaseCachedLabsLlm();
       cachedCtx = await llama.initLlama({
         model: file.uri,
-        n_ctx: 1024,
+        n_ctx: 1536,
         n_batch: 512,
         n_parallel: 1,
         n_threads: 4,
@@ -240,20 +254,38 @@ export async function classifyWithOnDeviceLlm(
       cachedId = modelId;
     }
 
-    const res = await cachedCtx.completion({
-      messages: [
-        {
-          role: 'system',
-          content: 'You output strict compact JSON only. Never invent names or dates.',
-        },
-        { role: 'user', content: buildClassificationPrompt(text) },
-      ],
-      n_predict: 160,
-      temperature: 0.1,
-      response_format: { type: 'json_object' },
-    });
+    const messages = [
+      { role: 'system', content: STRUCTURED_INTENT_SYSTEM_PROMPT },
+      { role: 'user', content: buildStructuredIntentPrompt(text) },
+    ];
 
-    return parseValidatedLlmJson(res.content || res.text || '');
+    // Prefer grammar-constrained JSON Schema output; gracefully fall back to json_object
+    let res: { text?: string; content?: string };
+    try {
+      res = await cachedCtx.completion({
+        messages,
+        n_predict: 320,
+        temperature: 0,
+        response_format: {
+          type: 'json_schema',
+          json_schema: {
+            name: 'muki_intent_plan',
+            strict: true,
+            schema: STRUCTURED_INTENT_JSON_SCHEMA as unknown as Record<string, unknown>,
+          },
+          schema: STRUCTURED_INTENT_JSON_SCHEMA as unknown as Record<string, unknown>,
+        },
+      });
+    } catch {
+      res = await cachedCtx.completion({
+        messages,
+        n_predict: 320,
+        temperature: 0,
+        response_format: { type: 'json_object' },
+      });
+    }
+
+    return parseStructuredIntentJson(res.content || res.text || '');
   } catch {
     return null;
   } finally {
