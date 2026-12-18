@@ -92,7 +92,7 @@ public struct StopThoughtRecordingIntent: LiveActivityIntent {
 public struct RecordThoughtShortcutIntent: AppIntent {
   public static var title: LocalizedStringResource = "Record a thought"
   public static var description = IntentDescription(
-    "Open Muki straight into voice recording via Siri, Shortcuts, or the Action Button."
+    "Open Muki straight into voice recording from Shortcuts or the Action Button."
   )
   public static var openAppWhenRun: Bool = true
 

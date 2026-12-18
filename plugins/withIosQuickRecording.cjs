@@ -279,7 +279,8 @@ function withIosQuickRecording(config) {
         cfg.buildSettings.SWIFT_VERSION = '5.0';
         cfg.buildSettings.MARKETING_VERSION = `"${appVersion}"`;
         cfg.buildSettings.CURRENT_PROJECT_VERSION = `"${buildNumber}"`;
-        cfg.buildSettings.TARGETED_DEVICE_FAMILY = '"1,2"';
+        cfg.buildSettings.TARGETED_DEVICE_FAMILY =
+          config.ios?.supportsTablet === false ? '"1"' : '"1,2"';
         cfg.buildSettings.SKIP_INSTALL = 'YES';
         cfg.buildSettings.GENERATE_INFOPLIST_FILE = 'NO';
         cfg.buildSettings.APPLICATION_EXTENSION_API_ONLY = 'YES';

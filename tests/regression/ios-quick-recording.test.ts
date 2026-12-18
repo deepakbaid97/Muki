@@ -725,4 +725,17 @@ describe('iOS Quick Recording: State Machine, Live Activity Sync, Review & Recov
     expect(rollbackStops).toBe(0);
     expect(h.getCounts().endLiveActivityCalls).toBe(1);
   });
+
+  it('keeps App Intent metadata free of forbidden "Siri" wording (ITMS-90626) and aligns widget device family', () => {
+    const intentsSwift = readRepoFile('native/ios/QuickRecording/Shared/MukiRecordingIntents.swift');
+    // Strip single-line comments so doc comments can reference Siri while user-facing Intent metadata never does
+    const nonCommentCode = intentsSwift
+      .split(/\r?\n/)
+      .filter((line) => !line.trim().startsWith('//'))
+      .join('\n');
+    expect(nonCommentCode).not.toMatch(/\bsiri\b/i);
+
+    const pluginSrc = readRepoFile('plugins/withIosQuickRecording.cjs');
+    expect(pluginSrc).toContain("config.ios?.supportsTablet === false ? '\"1\"' : '\"1,2\"'");
+  });
 });
