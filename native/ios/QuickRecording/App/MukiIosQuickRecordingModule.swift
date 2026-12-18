@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(React)
 import React
+#endif
 
 @objc(MukiIosQuickRecording)
 final class MukiIosQuickRecordingModule: RCTEventEmitter {
@@ -110,12 +112,15 @@ final class MukiIosQuickRecordingModule: RCTEventEmitter {
   ) {
     Task { @MainActor in
       let outcome = await MukiQuickRecordingCoordinator.shared.requestPermissionAndStartInForeground(
-        entryPoint: entryPoint
+        entryPoint: entryPoint,
+        requireLiveActivity: false
       )
       var result: [String: Any] = [
         "ok": outcome.ok,
         "liveActivityActive": outcome.liveActivityActive,
+        "liveActivityDisabled": outcome.liveActivityDisabled,
         "permissionDenied": outcome.permissionDenied,
+        "storageUnavailable": outcome.storageUnavailable,
       ]
       if let sid = outcome.sessionId { result["sessionId"] = sid }
       if let started = outcome.startedAtMs { result["startedAtMs"] = started }
@@ -130,7 +135,10 @@ final class MukiIosQuickRecordingModule: RCTEventEmitter {
   ) {
     Task { @MainActor in
       let outcome = await MukiQuickRecordingCoordinator.shared.stopRecording()
-      var result: [String: Any] = ["ok": outcome.ok]
+      var result: [String: Any] = [
+        "ok": outcome.ok,
+        "storageUnavailable": outcome.storageUnavailable,
+      ]
       if let rec = outcome.recording { result["recording"] = rec.toDictionary() }
       if let msg = outcome.errorMessage { result["errorMessage"] = msg }
       resolve(result)
@@ -162,8 +170,12 @@ final class MukiIosQuickRecordingModule: RCTEventEmitter {
     rejecter reject: @escaping RCTPromiseRejectBlock
   ) {
     Task { @MainActor in
-      MukiQuickRecordingCoordinator.shared.discardPendingRecording(id: id)
-      resolve(true)
+      do {
+        try MukiQuickRecordingCoordinator.shared.discardPendingRecording(id: id)
+        resolve(true)
+      } catch {
+        reject("MUKI_STORAGE_ERROR", error.localizedDescription, error)
+      }
     }
   }
 
@@ -173,8 +185,12 @@ final class MukiIosQuickRecordingModule: RCTEventEmitter {
     rejecter reject: @escaping RCTPromiseRejectBlock
   ) {
     Task { @MainActor in
-      MukiQuickRecordingCoordinator.shared.acknowledgeSavedRecording(id: id)
-      resolve(true)
+      do {
+        try MukiQuickRecordingCoordinator.shared.acknowledgeSavedRecording(id: id)
+        resolve(true)
+      } catch {
+        reject("MUKI_STORAGE_ERROR", error.localizedDescription, error)
+      }
     }
   }
 

@@ -437,27 +437,29 @@ export function SettingsOverviewView({
                 ]}
               >
                 <Text style={[styles.iosGuideLine, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
-                  1. Control Center &amp; Lock Screen (iOS 18+)
+                  1. Control Center &amp; Lock Screen Controls (iOS 18+)
                 </Text>
                 <Text style={[styles.iosGuideDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-                  Swipe down Control Center, tap +, choose Add a Control, and pick &ldquo;Record a
-                  thought&rdquo; under Muki.
+                  Swipe down Control Center (or edit your Lock Screen buttons), tap +, and pick
+                  &ldquo;Record a thought&rdquo; under Muki. Starts recording in the background
+                  over other apps with Dynamic Island controls (requires Live Activities enabled).
                 </Text>
 
                 <Text style={[styles.iosGuideLine, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
                   2. Action Button (iPhone 15 Pro &amp; newer)
                 </Text>
                 <Text style={[styles.iosGuideDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-                  Open iOS Settings → Action Button → Shortcut → select &ldquo;Record a thought&rdquo;
-                  under Muki.
+                  On iOS 18+, go to iOS Settings → Action Button → Controls → Muki → &ldquo;Record
+                  a thought&rdquo; for background recording. On iOS 16–17 (or via Siri/Shortcuts),
+                  the &ldquo;Record a thought&rdquo; shortcut opens Muki straight into recording.
                 </Text>
 
                 <Text style={[styles.iosGuideLine, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
-                  3. Dynamic Island Companion
+                  3. Lock Screen Widget (iOS 16+) &amp; Review Flow
                 </Text>
                 <Text style={[styles.iosGuideDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-                  Recording starts over any app. Tap Stop in the Dynamic Island anytime to choose
-                  Save or Discard.
+                  On earlier iOS versions, add Muki&apos;s circular Lock Screen widget to open Muki
+                  directly into voice recording. Tap Stop anytime to choose Save or Discard.
                 </Text>
               </View>
             )}

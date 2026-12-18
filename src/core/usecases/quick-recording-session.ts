@@ -50,6 +50,8 @@ export interface QuickRecordingSnapshot {
   readonly pendingRecording: PendingQuickRecording | null;
   readonly savedMemoryId: string | null;
   readonly permissionDenied: boolean;
+  readonly liveActivityDisabled: boolean;
+  readonly storageUnavailable: boolean;
   readonly errorMessage: string | null;
 }
 
@@ -60,6 +62,7 @@ export interface NativeQuickRecordingStatus {
   readonly startedAtMs: number | null;
   readonly liveActivityActive: boolean;
   readonly permissionRequired: boolean;
+  readonly storageError?: string | null;
   readonly pendingReview: PendingQuickRecording | null;
 }
 
@@ -73,12 +76,15 @@ export interface QuickRecordingControllerDeps {
     readonly sessionId?: string;
     readonly startedAtMs?: number;
     readonly liveActivityActive?: boolean;
+    readonly liveActivityDisabled?: boolean;
     readonly permissionDenied?: boolean;
+    readonly storageUnavailable?: boolean;
     readonly errorMessage?: string;
   }>;
   readonly stopNativeRecording: () => Promise<{
     readonly ok: boolean;
     readonly recording?: PendingQuickRecording | null;
+    readonly storageUnavailable?: boolean;
     readonly errorMessage?: string;
   }>;
   readonly endLiveActivity: () => Promise<void>;
@@ -120,6 +126,8 @@ function createIdleSnapshot(overrides?: Partial<QuickRecordingSnapshot>): QuickR
     pendingRecording: null,
     savedMemoryId: null,
     permissionDenied: false,
+    liveActivityDisabled: false,
+    storageUnavailable: false,
     errorMessage: null,
     ...overrides,
   };
@@ -141,6 +149,7 @@ function createIdleSnapshot(overrides?: Partial<QuickRecordingSnapshot>): QuickR
 export class QuickRecordingSessionController {
   private snapshot: QuickRecordingSnapshot = createIdleSnapshot();
   private inFlightOp: Promise<QuickRecordingSnapshot> | null = null;
+  private inFlightStop: Promise<QuickRecordingSnapshot> | null = null;
   private processingCancelledForId: string | null = null;
   private readonly now: () => number;
 
@@ -180,9 +189,12 @@ export class QuickRecordingSessionController {
     );
   }
 
-  async startRecording(entryPoint: QuickRecordingEntryPoint): Promise<QuickRecordingSnapshot> {
+  async startRecording(
+    entryPoint: QuickRecordingEntryPoint,
+    options?: { readonly requireLiveActivity?: boolean }
+  ): Promise<QuickRecordingSnapshot> {
     // Prevent duplicate recording sessions from any entry point
-    if (this.inFlightOp || this.isSessionBusyForStart()) {
+    if (this.inFlightOp || this.inFlightStop || this.isSessionBusyForStart()) {
       return this.snapshot;
     }
 
@@ -190,6 +202,8 @@ export class QuickRecordingSessionController {
     if (this.snapshot.state === 'AwaitingReview' && this.snapshot.pendingRecording) {
       return this.snapshot;
     }
+
+    const requireLiveActivity = Boolean(options?.requireLiveActivity);
 
     const op = (async (): Promise<QuickRecordingSnapshot> => {
       this.transition(
@@ -226,6 +240,8 @@ export class QuickRecordingSessionController {
         ...this.snapshot,
         state: 'Starting',
         permissionDenied: false,
+        liveActivityDisabled: false,
+        storageUnavailable: false,
         errorMessage: null,
       });
 
@@ -238,11 +254,34 @@ export class QuickRecordingSessionController {
               state: 'Failed',
               entryPoint,
               permissionDenied: Boolean(res.permissionDenied),
+              liveActivityDisabled: Boolean(res.liveActivityDisabled),
+              storageUnavailable: Boolean(res.storageUnavailable),
               errorMessage:
                 res.errorMessage ??
-                (res.permissionDenied
-                  ? 'Microphone access is needed to record a thought. Enable Microphone for Muki in iOS Settings.'
-                  : 'Could not start audio recording right now.'),
+                (res.liveActivityDisabled
+                  ? 'Live Activities are turned off for Muki. Enable Live Activities in iOS Settings to record in the background.'
+                  : res.storageUnavailable
+                    ? 'Shared App Group storage is unavailable for quick recording.'
+                    : res.permissionDenied
+                      ? 'Microphone access is needed to record a thought. Enable Microphone for Muki in iOS Settings.'
+                      : 'Could not start audio recording right now.'),
+            })
+          );
+        }
+
+        const liveActive = res.liveActivityActive !== false;
+        if (requireLiveActivity && !liveActive) {
+          // Apple AudioRecordingIntent mandate: roll back recording if Live Activity failed to start
+          await this.deps.stopNativeRecording().catch(() => {});
+          await this.deps.endLiveActivity().catch(() => {});
+          return this.transition(
+            createIdleSnapshot({
+              state: 'Failed',
+              entryPoint,
+              liveActivityDisabled: Boolean(res.liveActivityDisabled),
+              errorMessage:
+                res.errorMessage ??
+                'Live Activity could not start. Enable Live Activities for Muki in iOS Settings for background recording.',
             })
           );
         }
@@ -253,15 +292,19 @@ export class QuickRecordingSessionController {
           activeSessionId: res.sessionId,
           entryPoint,
           startedAtMs,
-          liveActivity: {
-            active: res.liveActivityActive !== false,
-            sessionId: res.sessionId,
-            status: 'recording',
-            startedAtMs,
-          },
+          liveActivity: liveActive
+            ? {
+                active: true,
+                sessionId: res.sessionId,
+                status: 'recording',
+                startedAtMs,
+              }
+            : INACTIVE_LIVE_ACTIVITY,
           pendingRecording: null,
           savedMemoryId: null,
           permissionDenied: false,
+          liveActivityDisabled: Boolean(res.liveActivityDisabled),
+          storageUnavailable: false,
           errorMessage: null,
         });
       } catch (err) {
@@ -286,11 +329,12 @@ export class QuickRecordingSessionController {
   }
 
   async stopRecording(): Promise<QuickRecordingSnapshot> {
+    // Coalesce duplicate Stop actions so native stop only executes once
+    if (this.inFlightStop) {
+      return this.inFlightStop;
+    }
     if (this.snapshot.state !== 'Recording') {
       return this.snapshot;
-    }
-    if (this.inFlightOp) {
-      return this.inFlightOp;
     }
 
     const prevSessionId = this.snapshot.activeSessionId;
@@ -300,19 +344,33 @@ export class QuickRecordingSessionController {
       this.transition({
         ...this.snapshot,
         state: 'Stopping',
-        liveActivity: {
-          active: this.snapshot.liveActivity.active,
-          sessionId: prevSessionId,
-          status: 'stopping',
-          startedAtMs: prevStartedAt,
-        },
+        liveActivity: this.snapshot.liveActivity.active
+          ? {
+              active: true,
+              sessionId: prevSessionId,
+              status: 'stopping',
+              startedAtMs: prevStartedAt,
+            }
+          : INACTIVE_LIVE_ACTIVITY,
       });
 
       try {
         const res = await this.deps.stopNativeRecording();
         await this.deps.endLiveActivity().catch(() => {});
 
-        if (!res.ok || !res.recording) {
+        if (!res.ok) {
+          // If metadata persistence failed but the WAV exists, preserve `res.recording` for recovery!
+          return this.transition(
+            createIdleSnapshot({
+              state: 'Failed',
+              pendingRecording: res.recording ?? null,
+              storageUnavailable: Boolean(res.storageUnavailable),
+              errorMessage: res.errorMessage ?? 'Could not finalize the recording.',
+            })
+          );
+        }
+
+        if (!res.recording) {
           return this.transition(
             createIdleSnapshot({
               state: 'Failed',
@@ -330,6 +388,8 @@ export class QuickRecordingSessionController {
           pendingRecording: res.recording,
           savedMemoryId: null,
           permissionDenied: false,
+          liveActivityDisabled: false,
+          storageUnavailable: false,
           errorMessage: null,
         });
       } catch (err) {
@@ -344,32 +404,57 @@ export class QuickRecordingSessionController {
       }
     })();
 
+    this.inFlightStop = op;
     this.inFlightOp = op;
     try {
       return await op;
     } finally {
+      this.inFlightStop = null;
       this.inFlightOp = null;
     }
   }
 
   /**
    * Handles unexpected OS audio interruptions (incoming phone call, Siri, route disconnect)
-   * without losing already-captured audio or leaving a phantom Live Activity running.
+   * without losing already-captured audio, racing with a concurrent Stop, or leaving a phantom Live Activity.
    */
   async handleInterruption(
     reason: string,
     capturedRecording?: PendingQuickRecording | null
   ): Promise<QuickRecordingSnapshot> {
+    // If a Stop is already in flight, coalesce with it rather than triggering a second native stop!
+    if (this.inFlightStop) {
+      const stopSnap = await this.inFlightStop;
+      if (stopSnap.state === 'AwaitingReview' && stopSnap.pendingRecording) {
+        return this.transition({
+          ...stopSnap,
+          pendingRecording: {
+            ...stopSnap.pendingRecording,
+            interruptedReason: stopSnap.pendingRecording.interruptedReason ?? reason,
+          },
+        });
+      }
+      return stopSnap;
+    }
+
     await this.deps.endLiveActivity().catch(() => {});
 
     let recording = capturedRecording ?? null;
     if (!recording && this.snapshot.state === 'Recording') {
-      try {
-        const stopped = await this.deps.stopNativeRecording();
-        recording = stopped.recording ?? null;
-      } catch {
-        recording = null;
+      const stopSnap = await this.stopRecording();
+      if (stopSnap.state === 'AwaitingReview' && stopSnap.pendingRecording) {
+        return this.transition({
+          ...stopSnap,
+          pendingRecording: {
+            ...stopSnap.pendingRecording,
+            interruptedReason: stopSnap.pendingRecording.interruptedReason ?? reason,
+          },
+        });
       }
+      if (stopSnap.state === 'Failed') {
+        return stopSnap;
+      }
+      recording = stopSnap.pendingRecording;
     }
 
     if (recording && recording.sizeBytes > 0) {
@@ -385,6 +470,8 @@ export class QuickRecordingSessionController {
         },
         savedMemoryId: null,
         permissionDenied: false,
+        liveActivityDisabled: false,
+        storageUnavailable: false,
         errorMessage: null,
       });
     }
@@ -402,9 +489,13 @@ export class QuickRecordingSessionController {
    * - Restores an active recording started in the background via Control Center / Action Button.
    * - Recovers an interrupted or unreviewed temporary recording after app termination/crash.
    * - Terminates any orphaned Live Activity if no recording is actually active.
+   * - Surfaces explicit App Group storage errors without deleting temporary recordings.
    * - Cleans up abandoned temp files older than `TEMP_RECORDING_MAX_AGE_MS`.
    */
   async reconcileOnLaunch(): Promise<QuickRecordingSnapshot> {
+    if (this.inFlightStop) {
+      return this.inFlightStop;
+    }
     if (this.inFlightOp) {
       return this.inFlightOp;
     }
@@ -424,16 +515,20 @@ export class QuickRecordingSessionController {
           activeSessionId: native.sessionId,
           entryPoint: native.entryPoint ?? 'control_center',
           startedAtMs,
-          liveActivity: {
-            active: true,
-            sessionId: native.sessionId,
-            status: 'recording',
-            startedAtMs,
-          },
+          liveActivity: native.liveActivityActive
+            ? {
+                active: true,
+                sessionId: native.sessionId,
+                status: 'recording',
+                startedAtMs,
+              }
+            : INACTIVE_LIVE_ACTIVITY,
           pendingRecording: null,
           savedMemoryId: null,
           permissionDenied: false,
-          errorMessage: null,
+          liveActivityDisabled: false,
+          storageUnavailable: Boolean(native.storageError),
+          errorMessage: native.storageError ?? null,
         });
       }
 
@@ -452,8 +547,22 @@ export class QuickRecordingSessionController {
           pendingRecording: recovered,
           savedMemoryId: null,
           permissionDenied: false,
+          liveActivityDisabled: false,
+          storageUnavailable: false,
           errorMessage: null,
         });
+      }
+
+      if (native.storageError) {
+        // Surface explicit App Group storage failure without wiping any preserved pending recording
+        return this.transition(
+          createIdleSnapshot({
+            state: 'Failed',
+            pendingRecording: this.snapshot.pendingRecording,
+            storageUnavailable: true,
+            errorMessage: native.storageError,
+          })
+        );
       }
 
       if (native.permissionRequired) {
@@ -546,6 +655,8 @@ export class QuickRecordingSessionController {
           pendingRecording: null,
           savedMemoryId: memoryId,
           permissionDenied: false,
+          liveActivityDisabled: false,
+          storageUnavailable: false,
           errorMessage: null,
         });
       } catch (err) {
@@ -559,6 +670,8 @@ export class QuickRecordingSessionController {
           pendingRecording: null,
           savedMemoryId: memoryId,
           permissionDenied: false,
+          liveActivityDisabled: false,
+          storageUnavailable: false,
           errorMessage:
             err instanceof Error
               ? err.message

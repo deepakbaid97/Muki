@@ -159,6 +159,19 @@ function withIosQuickRecording(config) {
         'utf8'
       );
 
+      // Ensure React Native RCTBridgeModule & RCTEventEmitter headers are visible in Swift bridging header
+      const bridgingHeaderPath = path.join(iosRoot, appName, `${appName}-Bridging-Header.h`);
+      if (fs.existsSync(bridgingHeaderPath)) {
+        let bridgingContent = fs.readFileSync(bridgingHeaderPath, 'utf8');
+        if (!bridgingContent.includes('React/RCTBridgeModule.h')) {
+          bridgingContent += '\n#import <React/RCTBridgeModule.h>\n';
+        }
+        if (!bridgingContent.includes('React/RCTEventEmitter.h')) {
+          bridgingContent += '#import <React/RCTEventEmitter.h>\n';
+        }
+        fs.writeFileSync(bridgingHeaderPath, bridgingContent, 'utf8');
+      }
+
       return mod;
     },
   ]);

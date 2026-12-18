@@ -6,11 +6,9 @@ import WidgetKit
 @main
 struct MukiQuickCaptureWidgetBundle: WidgetBundle {
   var body: some Widget {
-    if #available(iOS 16.1, *) {
-      MukiRecordingLiveActivityWidget()
-    }
+    MukiRecordingLiveActivityWidget()
     MukiLockScreenRecordWidget()
-    if #available(iOS 18.0, *) {
+    if #available(iOSApplicationExtension 18.0, *) {
       MukiRecordThoughtControlWidget()
     }
   }
@@ -27,7 +25,7 @@ struct MukiRecordThoughtControlWidget: ControlWidget {
       }
     }
     .displayName("Record a thought")
-    .description("Start recording a thought in Muki without leaving your current app.")
+    .description("Record a thought in the background on iOS 18+ with a Live Activity.")
   }
 }
 
@@ -251,7 +249,7 @@ struct MukiLockScreenRecordWidget: Widget {
       .widgetURL(URL(string: "muki://quick-recording?action=start&source=lock_screen"))
     }
     .configurationDisplayName("Record a thought")
-    .description("Tap from your Lock Screen to start recording a thought in Muki.")
+    .description("Opens Muki straight into voice recording from your Lock Screen.")
     .supportedFamilies([.accessoryCircular])
   }
 }

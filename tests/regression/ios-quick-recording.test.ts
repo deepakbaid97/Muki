@@ -431,9 +431,228 @@ describe('iOS Quick Recording: State Machine, Live Activity Sync, Review & Recov
     expect(coordinatorSwift).toContain('AVAudioSession.routeChangeNotification');
     expect(coordinatorSwift).toContain('dismissalPolicy: .immediate');
 
+    // Regression guard: Live Activity stale cleanup MUST capture stale activities and await
+    // termination BEFORE Activity.request (no unawaited Task race killing the new activity!)
+    const startLiveIdx = coordinatorSwift.indexOf('private func startLiveActivity(');
+    const startLiveBlock = coordinatorSwift.slice(startLiveIdx, startLiveIdx + 1800);
+    expect(startLiveBlock).toContain('async -> LiveActivityStartResult');
+    expect(startLiveBlock).not.toContain('Task {');
+    expect(startLiveBlock.indexOf('let staleActivities')).toBeGreaterThan(-1);
+    expect(startLiveBlock.indexOf('await stale.end(')).toBeGreaterThan(
+      startLiveBlock.indexOf('let staleActivities')
+    );
+    expect(startLiveBlock.indexOf('Activity<MukiRecordingActivityAttributes>.request(')).toBeGreaterThan(
+      startLiveBlock.indexOf('await stale.end(')
+    );
+    // Must roll back recorder & AVAudioSession when required Live Activity fails
+    expect(coordinatorSwift).toContain('rollbackFailedStartup(');
+    expect(coordinatorSwift).toContain('requireLiveActivity: true');
+
+    // Regression guard: App Group storage MUST fail explicitly, NEVER fall back to caches/tmp
+    const sharedSwift = readRepoFile(
+      'native/ios/QuickRecording/Shared/MukiQuickRecordingShared.swift'
+    );
+    expect(sharedSwift).toContain('public func tempDirectoryURL() throws -> URL');
+    expect(sharedSwift).toContain('MukiQuickRecordingStoreError.sharedContainerUnavailable');
+    expect(sharedSwift).not.toContain('.cachesDirectory');
+    expect(sharedSwift).not.toContain('temporaryDirectory');
+
     const pluginSrc = readRepoFile('plugins/withIosQuickRecording.cjs');
     expect(pluginSrc).toContain('NSSupportsLiveActivities');
     expect(pluginSrc).toContain("'audio'");
     expect(pluginSrc).toContain('MUKI_WIDGET_EXTENSION');
+  });
+
+  it('coalesces duplicate Stop actions so native finalization runs exactly once', async () => {
+    let releaseStop!: () => void;
+    const stopGate = new Promise<void>((resolve) => {
+      releaseStop = resolve;
+    });
+    let nativeStops = 0;
+
+    const h = createHarness({
+      stopNativeRecording: async () => {
+        nativeStops += 1;
+        await stopGate;
+        return { ok: true, recording: makeTempRecording() };
+      },
+    });
+
+    await h.controller.startRecording('control_center');
+    const p1 = h.controller.stopRecording();
+    const p2 = h.controller.stopRecording();
+    releaseStop();
+
+    const [s1, s2] = await Promise.all([p1, p2]);
+    expect(nativeStops).toBe(1);
+    expect(s1.state).toBe('AwaitingReview');
+    expect(s2.state).toBe('AwaitingReview');
+    expect(s1.pendingRecording?.id).toBe('ios_1001');
+    expect(s2.pendingRecording?.id).toBe('ios_1001');
+  });
+
+  it('coalesces simultaneous audio interruption and Stop without double-stopping or losing audio', async () => {
+    let releaseStop!: () => void;
+    const stopGate = new Promise<void>((resolve) => {
+      releaseStop = resolve;
+    });
+    let nativeStops = 0;
+
+    const h = createHarness({
+      stopNativeRecording: async () => {
+        nativeStops += 1;
+        await stopGate;
+        return { ok: true, recording: makeTempRecording() };
+      },
+    });
+
+    await h.controller.startRecording('control_center');
+    const stopPromise = h.controller.stopRecording();
+    const interruptPromise = h.controller.handleInterruption('audio_interruption');
+    releaseStop();
+
+    const [stopRes, intRes] = await Promise.all([stopPromise, interruptPromise]);
+    expect(nativeStops).toBe(1);
+    expect(stopRes.state).toBe('AwaitingReview');
+    expect(intRes.state).toBe('AwaitingReview');
+    expect(intRes.liveActivity.active).toBe(false);
+    expect(intRes.pendingRecording?.id).toBe('ios_1001');
+    expect(intRes.pendingRecording?.interruptedReason).toBe('audio_interruption');
+  });
+
+  it('rolls back recording startup when ActivityKit fails or Live Activities are disabled for background intents', async () => {
+    const hDisabled = createHarness({
+      startNativeRecording: async () => ({
+        ok: false,
+        liveActivityActive: false,
+        liveActivityDisabled: true,
+        errorMessage: 'Live Activities are turned off for Muki.',
+      }),
+    });
+
+    const disabledSnap = await hDisabled.controller.startRecording('control_center', {
+      requireLiveActivity: true,
+    });
+    expect(disabledSnap.state).toBe('Failed');
+    expect(disabledSnap.liveActivityDisabled).toBe(true);
+    expect(disabledSnap.liveActivity.active).toBe(false);
+    expect(disabledSnap.errorMessage).toContain('Live Activities');
+
+    // Defensive rollback if native mistakenly reports ok:true with liveActivityActive:false
+    let rollbackStops = 0;
+    const hMissingLive = createHarness({
+      startNativeRecording: async () => ({
+        ok: true,
+        sessionId: 'ios_no_live',
+        startedAtMs: 5_000,
+        liveActivityActive: false,
+      }),
+      stopNativeRecording: async () => {
+        rollbackStops += 1;
+        return { ok: true, recording: null };
+      },
+    });
+
+    const rolledBack = await hMissingLive.controller.startRecording('control_center', {
+      requireLiveActivity: true,
+    });
+    expect(rolledBack.state).toBe('Failed');
+    expect(rolledBack.liveActivity.active).toBe(false);
+    expect(rollbackStops).toBe(1);
+    expect(hMissingLive.getCounts().endLiveActivityCalls).toBe(1);
+  });
+
+  it('handles recording finalization failure cleanly without leaving a stuck Stopping or Live Activity state', async () => {
+    const h = createHarness({
+      stopNativeRecording: async () => {
+        throw new Error('AVAudioRecorder failed to flush WAV header');
+      },
+    });
+
+    await h.controller.startRecording('control_center');
+    const failed = await h.controller.stopRecording();
+    expect(failed.state).toBe('Failed');
+    expect(failed.liveActivity.active).toBe(false);
+    expect(failed.errorMessage).toContain('flush WAV header');
+    expect(h.getCounts().endLiveActivityCalls).toBe(1);
+  });
+
+  it('surfaces explicit App Group storage unavailability and preserves pending recordings', async () => {
+    const hStart = createHarness({
+      startNativeRecording: async () => ({
+        ok: false,
+        storageUnavailable: true,
+        errorMessage: 'Shared App Group storage (group.app.muki.assistant) is unavailable.',
+      }),
+    });
+
+    const startFailed = await hStart.controller.startRecording('control_center');
+    expect(startFailed.state).toBe('Failed');
+    expect(startFailed.storageUnavailable).toBe(true);
+    expect(startFailed.errorMessage).toContain('group.app.muki.assistant');
+
+    // If metadata save fails during stop, preserve the recorded file reference instead of dropping it
+    const preservedWav = makeTempRecording({ id: 'ios_preserved_wav' });
+    const hStop = createHarness({
+      stopNativeRecording: async () => ({
+        ok: false,
+        recording: preservedWav,
+        storageUnavailable: true,
+        errorMessage: 'Could not persist quick recording metadata (pending_review.json)',
+      }),
+    });
+    await hStop.controller.startRecording('control_center');
+    const stopFailed = await hStop.controller.stopRecording();
+    expect(stopFailed.state).toBe('Failed');
+    expect(stopFailed.storageUnavailable).toBe(true);
+    expect(stopFailed.pendingRecording?.id).toBe('ios_preserved_wav');
+
+    // Reconcile on launch when App Group container reports a storage error
+    const hBoot = createHarness();
+    hBoot.setNativeStatus({
+      isRecording: false,
+      sessionId: null,
+      entryPoint: null,
+      startedAtMs: null,
+      liveActivityActive: false,
+      permissionRequired: false,
+      storageError: 'Shared App Group storage (group.app.muki.assistant) is unavailable.',
+      pendingReview: null,
+    });
+    const bootSnap = await hBoot.controller.reconcileOnLaunch();
+    expect(bootSnap.state).toBe('Failed');
+    expect(bootSnap.storageUnavailable).toBe(true);
+  });
+
+  it('detects and reconciles recording vs Live Activity state inconsistencies honestly', async () => {
+    const h = createHarness();
+    // Case A: Recording is active in foreground, but Live Activity is not running -> report liveActivity.active = false (do not lie!)
+    h.setNativeStatus({
+      isRecording: true,
+      sessionId: 'ios_fg_only',
+      entryPoint: 'app',
+      startedAtMs: 777_000,
+      liveActivityActive: false,
+      permissionRequired: false,
+      pendingReview: null,
+    });
+    const recSnap = await h.controller.reconcileOnLaunch();
+    expect(recSnap.state).toBe('Recording');
+    expect(recSnap.liveActivity.active).toBe(false);
+
+    // Case B: Recording ended externally while JS thought it was Recording, and a stale Live Activity remained
+    h.setNativeStatus({
+      isRecording: false,
+      sessionId: null,
+      entryPoint: null,
+      startedAtMs: null,
+      liveActivityActive: true,
+      permissionRequired: false,
+      pendingReview: null,
+    });
+    const reconciled = await h.controller.reconcileOnLaunch();
+    expect(reconciled.state).toBe('Idle');
+    expect(reconciled.liveActivity.active).toBe(false);
+    expect(h.getCounts().endLiveActivityCalls).toBe(1);
   });
 });

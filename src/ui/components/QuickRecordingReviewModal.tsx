@@ -57,8 +57,16 @@ export function QuickRecordingReviewModal() {
   } = useMuki();
   const insets = useSafeAreaInsets();
 
-  const { state, pendingRecording, startedAtMs, permissionDenied, errorMessage, savedMemoryId } =
-    quickRecordingSnapshot;
+  const {
+    state,
+    pendingRecording,
+    startedAtMs,
+    permissionDenied,
+    liveActivityDisabled,
+    storageUnavailable,
+    errorMessage,
+    savedMemoryId,
+  } = quickRecordingSnapshot;
 
   const isVisible =
     state === 'Recording' ||
@@ -67,7 +75,12 @@ export function QuickRecordingReviewModal() {
     state === 'Saving' ||
     state === 'Processing' ||
     state === 'Discarding' ||
-    (state === 'Failed' && (permissionDenied || Boolean(pendingRecording) || Boolean(savedMemoryId)));
+    (state === 'Failed' &&
+      (permissionDenied ||
+        liveActivityDisabled ||
+        storageUnavailable ||
+        Boolean(pendingRecording) ||
+        Boolean(savedMemoryId)));
 
   // Live elapsed counter when Muki is opened while recording is still active
   const [liveElapsedMs, setLiveElapsedMs] = useState(0);
@@ -249,18 +262,23 @@ export function QuickRecordingReviewModal() {
             </View>
           )}
 
-          {/* Permission Denied Recovery View */}
-          {state === 'Failed' && permissionDenied && (
+          {/* Permission Denied or Live Activities Disabled Recovery View */}
+          {state === 'Failed' && (permissionDenied || liveActivityDisabled) && !pendingRecording && (
             <View style={styles.body}>
               <View style={[styles.iconCircle, { backgroundColor: c.terracottaSoft }]}>
-                <Ionicons name="mic-off-outline" size={24} color={c.terracotta} />
+                <Ionicons
+                  name={permissionDenied ? 'mic-off-outline' : 'notifications-off-outline'}
+                  size={24}
+                  color={c.terracotta}
+                />
               </View>
               <Text style={[styles.title, { color: c.textPrimary, fontFamily: f.serifMedium }]}>
-                Microphone access needed
+                {permissionDenied ? 'Microphone access needed' : 'Enable Live Activities'}
               </Text>
               <Text style={[styles.subtitle, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-                Muki needs microphone permission to record thoughts from Control Center, the Lock
-                Screen, or the Action Button. Enable Microphone in iOS Settings.
+                {permissionDenied
+                  ? 'Muki needs microphone permission to record thoughts from Control Center, the Lock Screen, or the Action Button. Enable Microphone in iOS Settings.'
+                  : 'iOS requires Live Activities to be enabled for background recording from Control Center or the Action Button. Turn on Live Activities for Muki in iOS Settings.'}
               </Text>
               <Pressable
                 accessibilityRole="button"
@@ -284,8 +302,42 @@ export function QuickRecordingReviewModal() {
             </View>
           )}
 
+          {/* Shared App Group Storage Error (no pending recording lost) */}
+          {state === 'Failed' &&
+            storageUnavailable &&
+            !permissionDenied &&
+            !liveActivityDisabled &&
+            !pendingRecording && (
+              <View style={styles.body}>
+                <View style={[styles.iconCircle, { backgroundColor: c.dangerSoft }]}>
+                  <Ionicons name="alert-circle-outline" size={24} color={c.danger} />
+                </View>
+                <Text style={[styles.title, { color: c.textPrimary, fontFamily: f.serifMedium }]}>
+                  Quick recording storage unavailable
+                </Text>
+                <Text style={[styles.subtitle, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+                  {errorMessage ??
+                    'Shared App Group storage could not be accessed. Any existing recordings remain untouched.'}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={dismissQuickRecordingTerminalState}
+                  style={[styles.primaryBtn, { backgroundColor: c.accent }]}
+                >
+                  <Text style={[styles.primaryBtnText, { color: c.accentText, fontFamily: f.sansSemiBold }]}>
+                    Close
+                  </Text>
+                </Pressable>
+              </View>
+            )}
+
           {/* Transcription Failed after Safe Persistence */}
-          {state === 'Failed' && !permissionDenied && !pendingRecording && savedMemoryId && (
+          {state === 'Failed' &&
+            !permissionDenied &&
+            !liveActivityDisabled &&
+            !storageUnavailable &&
+            !pendingRecording &&
+            savedMemoryId && (
             <View style={styles.body}>
               <View style={[styles.iconCircle, { backgroundColor: c.accentSoft }]}>
                 <Ionicons name="checkmark-circle-outline" size={24} color={c.accent} />

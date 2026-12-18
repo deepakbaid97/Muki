@@ -446,8 +446,9 @@ export function PermissionsStep({
                 </View>
               </View>
               <Text style={[shared.bodyDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-                Record thoughts from any app via Control Center, the Lock Screen, or your Action
-                Button — with live Dynamic Island controls.
+                On iOS 18+, start background recording from Control Center, Lock Screen controls, or
+                the Action Button with Dynamic Island. On iOS 16–17, the Lock Screen widget and
+                Siri shortcut open Muki straight into recording.
               </Text>
               <Text
                 style={[styles.optionalNote, { color: c.textMuted, fontFamily: f.sansRegular }]}

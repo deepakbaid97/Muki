@@ -8,22 +8,25 @@ public struct MukiStartRecordingOutcome {
   public let sessionId: String?
   public let startedAtMs: Double?
   public let liveActivityActive: Bool
+  public let liveActivityDisabled: Bool
   public let permissionDenied: Bool
   public let needsForegroundPermission: Bool
+  public let storageUnavailable: Bool
   public let errorMessage: String?
 }
 
 public struct MukiStopRecordingOutcome {
   public let ok: Bool
   public let recording: MukiPendingReviewMetadata?
+  public let storageUnavailable: Bool
   public let errorMessage: String?
 }
 
 /// Single-source-of-truth native iOS recording coordinator used by:
-/// - Control Center ControlWidget (`StartThoughtRecordingIntent`)
-/// - Lock Screen Control / Widget
-/// - iPhone Action Button & Siri (`RecordThoughtShortcutIntent`)
-/// - Dynamic Island / Lock Screen Live Activity Stop button (`StopThoughtRecordingIntent`)
+/// - iOS 18+ Control Center & Lock Screen Controls (`StartThoughtRecordingIntent`)
+/// - iOS 16+ Lock Screen Circular Widget (`muki://quick-recording`)
+/// - Action Button & Siri Shortcuts (`RecordThoughtShortcutIntent`)
+/// - Dynamic Island & Lock Screen Live Activity Stop button (`StopThoughtRecordingIntent`)
 /// - React Native JS bridge (`MukiIosQuickRecordingModule`)
 @MainActor
 public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDelegate {
@@ -33,12 +36,21 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
   public static let awaitingReviewNotification = Notification.Name("MukiIosQuickRecordingAwaitingReview")
   public static let permissionRequiredNotification = Notification.Name("MukiIosQuickRecordingPermissionRequired")
 
+  private enum LiveActivityStartResult {
+    case started(activityId: String)
+    case disabled
+    case unsupported
+    case failed(String)
+  }
+
   private var recorder: AVAudioRecorder?
   private var activeSessionId: String?
   private var activeEntryPoint: String?
   private var activeFileURL: URL?
   private var activeStartedAt: Date?
-  private var isTransitioning = false
+  private var activeLiveActivityId: String?
+  private var isStarting = false
+  private var activeStopTask: Task<MukiStopRecordingOutcome, Never>?
   private var meterTimer: Timer?
   private var waveformSamples: [Double] = []
   private var observersInstalled = false
@@ -90,18 +102,21 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
     }
   }
 
-  /// Entry point for App Intents (Control Center, Lock Screen, Action Button).
-  /// Never starts duplicate sessions. If permission is missing, records `permissionRequired`
-  /// so the intent can escalate cleanly to foreground without losing context.
+  /// Entry point for iOS 18+ `AudioRecordingIntent` (Control Center, Lock Screen Control,
+  /// and Action Button Control). Per Apple's `AudioRecordingIntent` requirements, a Live
+  /// Activity MUST start and remain active; if Live Activity startup fails or is disabled,
+  /// recording startup is rolled back cleanly.
   public func startRecordingFromIntent(entryPoint: String) async -> MukiStartRecordingOutcome {
-    if isRecording || isTransitioning {
+    if isRecording || isStarting {
       return MukiStartRecordingOutcome(
         ok: true,
         sessionId: activeSessionId,
         startedAtMs: activeStartedAt.map { $0.timeIntervalSince1970 * 1000 },
         liveActivityActive: hasActiveLiveActivity(),
+        liveActivityDisabled: false,
         permissionDenied: false,
         needsForegroundPermission: false,
+        storageUnavailable: false,
         errorMessage: nil
       )
     }
@@ -111,7 +126,7 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
       var state = MukiPersistedRuntimeState.idle
       state.permissionRequired = true
       state.entryPoint = entryPoint
-      store.saveRuntimeState(state)
+      try? store.saveRuntimeState(state)
       NotificationCenter.default.post(
         name: Self.permissionRequiredNotification,
         object: nil,
@@ -122,23 +137,29 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
         sessionId: nil,
         startedAtMs: nil,
         liveActivityActive: false,
+        liveActivityDisabled: false,
         permissionDenied: perm == "denied",
         needsForegroundPermission: true,
+        storageUnavailable: false,
         errorMessage: "Microphone permission is required to record a thought."
       )
     }
 
-    return await startRecordingInternal(entryPoint: entryPoint)
+    return await startRecordingInternal(entryPoint: entryPoint, requireLiveActivity: true)
   }
 
-  /// Called after escalating an intent to foreground or from the React Native bridge.
-  public func requestPermissionAndStartInForeground(entryPoint: String) async -> MukiStartRecordingOutcome {
+  /// Called from the React Native bridge or foreground-escalated entry points
+  /// (iOS 16-17 Lock Screen widget, App Shortcut, or after granting mic permission).
+  public func requestPermissionAndStartInForeground(
+    entryPoint: String,
+    requireLiveActivity: Bool = false
+  ) async -> MukiStartRecordingOutcome {
     let perm = await requestMicrophonePermission()
     if perm != "granted" {
       var state = MukiPersistedRuntimeState.idle
       state.permissionRequired = true
       state.entryPoint = entryPoint
-      store.saveRuntimeState(state)
+      try? store.saveRuntimeState(state)
       NotificationCenter.default.post(
         name: Self.permissionRequiredNotification,
         object: nil,
@@ -149,42 +170,124 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
         sessionId: nil,
         startedAtMs: nil,
         liveActivityActive: false,
+        liveActivityDisabled: false,
         permissionDenied: true,
         needsForegroundPermission: false,
+        storageUnavailable: false,
         errorMessage: "Microphone permission is disabled. Enable Microphone for Muki in iOS Settings."
       )
     }
-    return await startRecordingInternal(entryPoint: entryPoint)
+    return await startRecordingInternal(
+      entryPoint: entryPoint,
+      requireLiveActivity: requireLiveActivity
+    )
   }
 
-  private func startRecordingInternal(entryPoint: String) async -> MukiStartRecordingOutcome {
-    if isRecording || isTransitioning {
+  private func startRecordingInternal(
+    entryPoint: String,
+    requireLiveActivity: Bool
+  ) async -> MukiStartRecordingOutcome {
+    if let pendingStop = activeStopTask {
+      _ = await pendingStop.value
+    }
+
+    if isRecording || isStarting {
       return MukiStartRecordingOutcome(
         ok: true,
         sessionId: activeSessionId,
         startedAtMs: activeStartedAt.map { $0.timeIntervalSince1970 * 1000 },
         liveActivityActive: hasActiveLiveActivity(),
+        liveActivityDisabled: false,
         permissionDenied: false,
         needsForegroundPermission: false,
+        storageUnavailable: false,
         errorMessage: nil
       )
     }
 
-    // Do not silently overwrite an unreviewed temporary recording
-    if store.loadPendingReview() != nil {
+    // 1. Validate shared App Group storage up front (never silently fall back to process cache)
+    let existingPending: MukiPendingReviewMetadata?
+    do {
+      existingPending = try store.loadPendingReview()
+    } catch {
       return MukiStartRecordingOutcome(
         ok: false,
         sessionId: nil,
         startedAtMs: nil,
         liveActivityActive: false,
+        liveActivityDisabled: false,
         permissionDenied: false,
         needsForegroundPermission: false,
+        storageUnavailable: true,
+        errorMessage: error.localizedDescription
+      )
+    }
+
+    // Do not silently overwrite an unreviewed temporary recording
+    if existingPending != nil {
+      return MukiStartRecordingOutcome(
+        ok: false,
+        sessionId: nil,
+        startedAtMs: nil,
+        liveActivityActive: false,
+        liveActivityDisabled: false,
+        permissionDenied: false,
+        needsForegroundPermission: false,
+        storageUnavailable: false,
         errorMessage: "A previous recording is awaiting review in Muki."
       )
     }
 
-    isTransitioning = true
-    defer { isTransitioning = false }
+    // 2. For AudioRecordingIntent sessions, verify Live Activities are enabled BEFORE starting audio
+    if requireLiveActivity {
+      guard #available(iOS 16.1, *) else {
+        return MukiStartRecordingOutcome(
+          ok: false,
+          sessionId: nil,
+          startedAtMs: nil,
+          liveActivityActive: false,
+          liveActivityDisabled: false,
+          permissionDenied: false,
+          needsForegroundPermission: false,
+          storageUnavailable: false,
+          errorMessage: "Background quick recording requires iOS 18 or later with Live Activities."
+        )
+      }
+      if !ActivityAuthorizationInfo().areActivitiesEnabled {
+        return MukiStartRecordingOutcome(
+          ok: false,
+          sessionId: nil,
+          startedAtMs: nil,
+          liveActivityActive: false,
+          liveActivityDisabled: true,
+          permissionDenied: false,
+          needsForegroundPermission: false,
+          storageUnavailable: false,
+          errorMessage: "Live Activities are turned off for Muki. Enable Live Activities in iOS Settings to record from Control Center or the Lock Screen."
+        )
+      }
+    }
+
+    isStarting = true
+    defer { isStarting = false }
+
+    let sessionId = "ios_\(Int(Date().timeIntervalSince1970 * 1000))_\(UUID().uuidString.prefix(6))"
+    let fileURL: URL
+    do {
+      fileURL = try store.makeTempAudioFileURL(sessionId: sessionId)
+    } catch {
+      return MukiStartRecordingOutcome(
+        ok: false,
+        sessionId: nil,
+        startedAtMs: nil,
+        liveActivityActive: false,
+        liveActivityDisabled: false,
+        permissionDenied: false,
+        needsForegroundPermission: false,
+        storageUnavailable: true,
+        errorMessage: error.localizedDescription
+      )
+    }
 
     let session = AVAudioSession.sharedInstance()
     do {
@@ -201,14 +304,13 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
         sessionId: nil,
         startedAtMs: nil,
         liveActivityActive: false,
+        liveActivityDisabled: false,
         permissionDenied: false,
         needsForegroundPermission: false,
+        storageUnavailable: false,
         errorMessage: "Could not activate audio session: \(error.localizedDescription)"
       )
     }
-
-    let sessionId = "ios_\(Int(Date().timeIntervalSince1970 * 1000))_\(UUID().uuidString.prefix(6))"
-    let fileURL = store.makeTempAudioFileURL(sessionId: sessionId)
 
     // 16 kHz, 16-bit mono Linear PCM WAV — directly compatible with Muki's Whisper & speech pipeline
     let settings: [String: Any] = [
@@ -242,37 +344,115 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
         sessionId: nil,
         startedAtMs: nil,
         liveActivityActive: false,
+        liveActivityDisabled: false,
         permissionDenied: false,
         needsForegroundPermission: false,
+        storageUnavailable: false,
         errorMessage: "Could not start recording: \(error.localizedDescription)"
       )
     }
 
     let startedAt = Date()
+
+    // 3. Await stale-activity cleanup and Live Activity creation BEFORE declaring startup complete.
+    //    If Live Activity is required (AudioRecordingIntent) and fails, roll back recorder & audio session.
+    let liveResult = await startLiveActivity(
+      sessionId: sessionId,
+      entryPoint: entryPoint,
+      startedAt: startedAt
+    )
+
+    let liveActivityActive: Bool
+    switch liveResult {
+    case .started(let activityId):
+      liveActivityActive = true
+      activeLiveActivityId = activityId
+    case .disabled:
+      if requireLiveActivity {
+        rollbackFailedStartup(recorder: newRecorder, fileURL: fileURL, session: session)
+        return MukiStartRecordingOutcome(
+          ok: false,
+          sessionId: nil,
+          startedAtMs: nil,
+          liveActivityActive: false,
+          liveActivityDisabled: true,
+          permissionDenied: false,
+          needsForegroundPermission: false,
+          storageUnavailable: false,
+          errorMessage: "Live Activities are turned off for Muki. Enable Live Activities in iOS Settings to record in the background."
+        )
+      }
+      liveActivityActive = false
+      activeLiveActivityId = nil
+    case .unsupported:
+      if requireLiveActivity {
+        rollbackFailedStartup(recorder: newRecorder, fileURL: fileURL, session: session)
+        return MukiStartRecordingOutcome(
+          ok: false,
+          sessionId: nil,
+          startedAtMs: nil,
+          liveActivityActive: false,
+          liveActivityDisabled: false,
+          permissionDenied: false,
+          needsForegroundPermission: false,
+          storageUnavailable: false,
+          errorMessage: "Live Activities are required for background AudioRecordingIntent capture."
+        )
+      }
+      liveActivityActive = false
+      activeLiveActivityId = nil
+    case .failed(let reason):
+      if requireLiveActivity {
+        rollbackFailedStartup(recorder: newRecorder, fileURL: fileURL, session: session)
+        return MukiStartRecordingOutcome(
+          ok: false,
+          sessionId: nil,
+          startedAtMs: nil,
+          liveActivityActive: false,
+          liveActivityDisabled: false,
+          permissionDenied: false,
+          needsForegroundPermission: false,
+          storageUnavailable: false,
+          errorMessage: "Could not start recording Live Activity: \(reason)"
+        )
+      }
+      liveActivityActive = false
+      activeLiveActivityId = nil
+    }
+
+    do {
+      try store.saveRuntimeState(
+        MukiPersistedRuntimeState(
+          isRecording: true,
+          sessionId: sessionId,
+          entryPoint: entryPoint,
+          startedAtMs: startedAt.timeIntervalSince1970 * 1000,
+          permissionRequired: false,
+          activeTempFileName: fileURL.lastPathComponent
+        )
+      )
+    } catch {
+      rollbackFailedStartup(recorder: newRecorder, fileURL: fileURL, session: session)
+      await endAllLiveActivities()
+      return MukiStartRecordingOutcome(
+        ok: false,
+        sessionId: nil,
+        startedAtMs: nil,
+        liveActivityActive: false,
+        liveActivityDisabled: false,
+        permissionDenied: false,
+        needsForegroundPermission: false,
+        storageUnavailable: true,
+        errorMessage: error.localizedDescription
+      )
+    }
+
     recorder = newRecorder
     activeSessionId = sessionId
     activeEntryPoint = entryPoint
     activeFileURL = fileURL
     activeStartedAt = startedAt
     waveformSamples = []
-
-    // Start mandatory Live Activity for AudioRecordingIntent / Dynamic Island companion
-    let liveActivityStarted = startLiveActivity(
-      sessionId: sessionId,
-      entryPoint: entryPoint,
-      startedAt: startedAt
-    )
-
-    store.saveRuntimeState(
-      MukiPersistedRuntimeState(
-        isRecording: true,
-        sessionId: sessionId,
-        entryPoint: entryPoint,
-        startedAtMs: startedAt.timeIntervalSince1970 * 1000,
-        permissionRequired: false,
-        activeTempFileName: fileURL.lastPathComponent
-      )
-    )
 
     startMeterSampling()
     broadcastStateChange()
@@ -281,28 +461,69 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
       ok: true,
       sessionId: sessionId,
       startedAtMs: startedAt.timeIntervalSince1970 * 1000,
-      liveActivityActive: liveActivityStarted,
+      liveActivityActive: liveActivityActive,
+      liveActivityDisabled: false,
       permissionDenied: false,
       needsForegroundPermission: false,
+      storageUnavailable: false,
       errorMessage: nil
     )
   }
 
+  private func rollbackFailedStartup(
+    recorder failedRecorder: AVAudioRecorder,
+    fileURL: URL,
+    session: AVAudioSession
+  ) {
+    stopMeterSampling()
+    failedRecorder.stop()
+    try? FileManager.default.removeItem(at: fileURL)
+    recorder = nil
+    activeSessionId = nil
+    activeEntryPoint = nil
+    activeFileURL = nil
+    activeStartedAt = nil
+    activeLiveActivityId = nil
+    try? session.setActive(false, options: [.notifyOthersOnDeactivation])
+    try? store.saveRuntimeState(.idle)
+    broadcastStateChange()
+  }
+
+  /// Coalesces duplicate or simultaneous stop requests (e.g. Dynamic Island Stop +
+  /// incoming call audio interruption) so recording finalization executes exactly once.
   public func stopRecording(interruptedReason: String? = nil) async -> MukiStopRecordingOutcome {
+    if let existingStop = activeStopTask {
+      return await existingStop.value
+    }
+
+    let task = Task<MukiStopRecordingOutcome, Never> { @MainActor [weak self] in
+      guard let self else {
+        return MukiStopRecordingOutcome(
+          ok: false,
+          recording: nil,
+          storageUnavailable: false,
+          errorMessage: "Recording coordinator unavailable."
+        )
+      }
+      return await self.performStopRecording(interruptedReason: interruptedReason)
+    }
+    activeStopTask = task
+    let outcome = await task.value
+    activeStopTask = nil
+    return outcome
+  }
+
+  private func performStopRecording(interruptedReason: String? = nil) async -> MukiStopRecordingOutcome {
     guard let currentRecorder = recorder, let sessionId = activeSessionId, let fileURL = activeFileURL else {
       await endAllLiveActivities()
+      let existing = try? store.loadPendingReview()
       return MukiStopRecordingOutcome(
         ok: false,
-        recording: store.loadPendingReview(),
+        recording: existing,
+        storageUnavailable: false,
         errorMessage: "No active recording session."
       )
     }
-
-    if isTransitioning {
-      return MukiStopRecordingOutcome(ok: false, recording: nil, errorMessage: "Stopping in progress.")
-    }
-    isTransitioning = true
-    defer { isTransitioning = false }
 
     stopMeterSampling()
 
@@ -319,11 +540,12 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
     activeEntryPoint = nil
     activeFileURL = nil
     activeStartedAt = nil
+    activeLiveActivityId = nil
 
     try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
     await endAllLiveActivities()
 
-    store.saveRuntimeState(.idle)
+    try? store.saveRuntimeState(.idle)
 
     let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
     let sizeBytes = (attrs?[.size] as? NSNumber)?.intValue ?? 0
@@ -334,6 +556,7 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
       return MukiStopRecordingOutcome(
         ok: false,
         recording: nil,
+        storageUnavailable: false,
         errorMessage: "Recording was too short or empty."
       )
     }
@@ -353,7 +576,19 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
       interruptedReason: interruptedReason
     )
 
-    store.savePendingReview(metadata)
+    do {
+      try store.savePendingReview(metadata)
+    } catch {
+      // Preserve the temporary WAV file on disk if metadata persistence fails!
+      broadcastStateChange()
+      return MukiStopRecordingOutcome(
+        ok: false,
+        recording: metadata,
+        storageUnavailable: true,
+        errorMessage: error.localizedDescription
+      )
+    }
+
     broadcastStateChange()
 
     NotificationCenter.default.post(
@@ -362,20 +597,37 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
       userInfo: ["recording": metadata.toDictionary()]
     )
 
-    return MukiStopRecordingOutcome(ok: true, recording: metadata, errorMessage: nil)
+    return MukiStopRecordingOutcome(
+      ok: true,
+      recording: metadata,
+      storageUnavailable: false,
+      errorMessage: nil
+    )
   }
 
   public func getStatusDictionary() -> [String: Any] {
-    let runtime = store.loadRuntimeState()
-    let pending = store.loadPendingReview()
     let recordingNow = isRecording
     let liveActive = hasActiveLiveActivity()
+
+    var runtime = MukiPersistedRuntimeState.idle
+    var pending: MukiPendingReviewMetadata? = nil
+    var storageError: String? = nil
+
+    do {
+      runtime = try store.loadRuntimeState()
+      pending = try store.loadPendingReview()
+    } catch {
+      storageError = error.localizedDescription
+    }
 
     var dict: [String: Any] = [
       "isRecording": recordingNow,
       "liveActivityActive": liveActive,
       "permissionRequired": !recordingNow && runtime.permissionRequired,
     ]
+    if let storageError {
+      dict["storageError"] = storageError
+    }
     if recordingNow, let sid = activeSessionId {
       dict["sessionId"] = sid
     }
@@ -394,17 +646,17 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
   }
 
   public func getPendingReviewDictionary() -> [String: Any]? {
-    return store.loadPendingReview()?.toDictionary()
+    return (try? store.loadPendingReview())?.toDictionary()
   }
 
-  public func discardPendingRecording(id: String) {
-    store.deleteTemporaryRecording(id: id)
+  public func discardPendingRecording(id: String) throws {
+    try store.deleteTemporaryRecording(id: id)
     clearPermissionFlagIfIdle()
     broadcastStateChange()
   }
 
-  public func acknowledgeSavedRecording(id: String) {
-    store.deleteTemporaryRecording(id: id)
+  public func acknowledgeSavedRecording(id: String) throws {
+    try store.deleteTemporaryRecording(id: id)
     clearPermissionFlagIfIdle()
     broadcastStateChange()
   }
@@ -414,15 +666,19 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
     if let activeName = activeFileURL?.lastPathComponent {
       protected.insert(activeName)
     }
-    if let pendingName = store.loadPendingReview()?.fileName {
+    if let pendingName = (try? store.loadPendingReview())?.fileName {
       protected.insert(pendingName)
     }
-    return store.cleanupStaleFiles(maxAgeMs: maxAgeMs, protectedFileNames: protected)
+    return (try? store.cleanupStaleFiles(maxAgeMs: maxAgeMs, protectedFileNames: protected)) ?? 0
   }
 
-  public func endAllLiveActivities() async {
+  public func endAllLiveActivities(excludingActivityId: String? = nil) async {
     if #available(iOS 16.1, *) {
-      for activity in Activity<MukiRecordingActivityAttributes>.activities {
+      let activities = Activity<MukiRecordingActivityAttributes>.activities
+      for activity in activities {
+        if let exclude = excludingActivityId, activity.id == exclude {
+          continue
+        }
         let finalState = MukiRecordingActivityAttributes.ContentState(
           isRecording: false,
           startedAt: Date(),
@@ -433,6 +689,9 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
           ActivityContent(state: finalState, staleDate: nil),
           dismissalPolicy: .immediate
         )
+      }
+      if excludingActivityId == nil {
+        activeLiveActivityId = nil
       }
     }
   }
@@ -446,26 +705,39 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
     return false
   }
 
-  private func startLiveActivity(sessionId: String, entryPoint: String, startedAt: Date) -> Bool {
-    guard #available(iOS 16.1, *) else { return false }
-    guard ActivityAuthorizationInfo().areActivitiesEnabled else { return false }
-
-    // Ensure no stale Live Activities remain from prior sessions
-    Task { @MainActor in
-      for existing in Activity<MukiRecordingActivityAttributes>.activities {
-        let ended = MukiRecordingActivityAttributes.ContentState(
-          isRecording: false,
-          startedAt: startedAt,
-          statusText: "Stopped",
-          sessionId: existing.attributes.sessionId
-        )
-        await existing.end(
-          ActivityContent(state: ended, staleDate: nil),
-          dismissalPolicy: .immediate
-        )
-      }
+  /// Strictly serialized stale-activity cleanup followed by new Live Activity creation.
+  /// Captures pre-existing stale activities and awaits their termination BEFORE calling
+  /// `Activity.request`, guaranteeing cleanup can NEVER terminate the newly created activity.
+  private func startLiveActivity(
+    sessionId: String,
+    entryPoint: String,
+    startedAt: Date
+  ) async -> LiveActivityStartResult {
+    guard #available(iOS 16.1, *) else {
+      return .unsupported
+    }
+    guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+      return .disabled
     }
 
+    // 1. Capture ONLY pre-existing stale activities BEFORE requesting the new Live Activity
+    let staleActivities = Activity<MukiRecordingActivityAttributes>.activities.filter {
+      $0.attributes.sessionId != sessionId
+    }
+    for stale in staleActivities {
+      let ended = MukiRecordingActivityAttributes.ContentState(
+        isRecording: false,
+        startedAt: startedAt,
+        statusText: "Stopped",
+        sessionId: stale.attributes.sessionId
+      )
+      await stale.end(
+        ActivityContent(state: ended, staleDate: nil),
+        dismissalPolicy: .immediate
+      )
+    }
+
+    // 2. Request the new Live Activity only after stale cleanup has awaited completion
     let attributes = MukiRecordingActivityAttributes(
       sessionId: sessionId,
       entryPoint: entryPoint
@@ -477,28 +749,37 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
       sessionId: sessionId
     )
     do {
-      _ = try Activity<MukiRecordingActivityAttributes>.request(
+      let created = try Activity<MukiRecordingActivityAttributes>.request(
         attributes: attributes,
         content: ActivityContent(state: state, staleDate: nil),
         pushType: nil
       )
-      return true
+      return .started(activityId: created.id)
     } catch {
-      return false
+      return .failed(error.localizedDescription)
     }
   }
 
   // MARK: - Crash & Termination Recovery
 
   private func reconcileOrphanedStateOnBoot() {
-    let runtime = store.loadRuntimeState()
+    guard let runtime = try? store.loadRuntimeState() else {
+      // Storage unavailable: preserve any on-disk files untouched
+      return
+    }
+
     if runtime.isRecording && !isRecording {
       // App was terminated by iOS while recording; recover partial WAV if usable
-      if let fileName = runtime.activeTempFileName, let sessionId = runtime.sessionId {
-        let fileURL = store.tempDirectoryURL().appendingPathComponent(fileName)
+      if
+        let fileName = runtime.activeTempFileName,
+        let sessionId = runtime.sessionId,
+        let dir = try? store.tempDirectoryURL()
+      {
+        let fileURL = dir.appendingPathComponent(fileName)
         let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
         let sizeBytes = (attrs?[.size] as? NSNumber)?.intValue ?? 0
-        if sizeBytes > 44, store.loadPendingReview() == nil {
+        let existingPending = try? store.loadPendingReview()
+        if sizeBytes > 44, existingPending == nil {
           let estimatedDurationMs = max(1000, Int((Double(sizeBytes - 44) / 32000.0) * 1000.0))
           let recovered = MukiPendingReviewMetadata(
             id: sessionId,
@@ -513,27 +794,47 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
             entryPoint: runtime.entryPoint ?? "recovery",
             interruptedReason: "app_terminated"
           )
-          store.savePendingReview(recovered)
+          try? store.savePendingReview(recovered)
         } else if sizeBytes <= 44 {
           try? FileManager.default.removeItem(at: fileURL)
         }
       }
-      store.saveRuntimeState(.idle)
-      Task { @MainActor in
-        await self.endAllLiveActivities()
-      }
+      try? store.saveRuntimeState(.idle)
+      endCapturedOrphanedActivitiesOnBoot()
     } else if !isRecording && hasActiveLiveActivity() {
-      Task { @MainActor in
-        await self.endAllLiveActivities()
+      endCapturedOrphanedActivitiesOnBoot()
+    }
+  }
+
+  /// Captures ONLY pre-existing orphaned Live Activities synchronously at boot so a
+  /// deferred async Task can never accidentally end a new Live Activity started right after init.
+  private func endCapturedOrphanedActivitiesOnBoot() {
+    guard #available(iOS 16.1, *) else { return }
+    let orphaned = Activity<MukiRecordingActivityAttributes>.activities
+    guard !orphaned.isEmpty else { return }
+    Task { @MainActor [weak self] in
+      for activity in orphaned {
+        if let activeId = self?.activeLiveActivityId, activeId == activity.id {
+          continue
+        }
+        let ended = MukiRecordingActivityAttributes.ContentState(
+          isRecording: false,
+          startedAt: Date(),
+          statusText: "Stopped",
+          sessionId: activity.attributes.sessionId
+        )
+        await activity.end(
+          ActivityContent(state: ended, staleDate: nil),
+          dismissalPolicy: .immediate
+        )
       }
     }
   }
 
   private func clearPermissionFlagIfIdle() {
     if !isRecording {
-      let runtime = store.loadRuntimeState()
-      if runtime.permissionRequired {
-        store.saveRuntimeState(.idle)
+      if let runtime = try? store.loadRuntimeState(), runtime.permissionRequired {
+        try? store.saveRuntimeState(.idle)
       }
     }
   }
@@ -615,7 +916,6 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
 
       Task { @MainActor [weak self] in
         guard let self, self.isRecording else { return }
-        // Keep recording on built-in mic if AVAudioRecorder stays active; otherwise finalize safely
         if self.recorder?.isRecording != true {
           _ = await self.stopRecording(interruptedReason: "audio_route_lost")
         }

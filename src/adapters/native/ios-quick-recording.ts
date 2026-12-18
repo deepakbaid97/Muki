@@ -16,12 +16,15 @@ export interface NativeIosQuickRecordingModuleLike {
     sessionId?: string;
     startedAtMs?: number;
     liveActivityActive?: boolean;
+    liveActivityDisabled?: boolean;
     permissionDenied?: boolean;
+    storageUnavailable?: boolean;
     errorMessage?: string;
   }>;
   stopRecording(): Promise<{
     ok?: boolean;
     recording?: PendingQuickRecording | null;
+    storageUnavailable?: boolean;
     errorMessage?: string;
   }>;
   endLiveActivity(): Promise<boolean>;
@@ -111,6 +114,7 @@ export async function getIosQuickRecordingStatus(
       startedAtMs: typeof raw?.startedAtMs === 'number' ? raw.startedAtMs : null,
       liveActivityActive: Boolean(raw?.liveActivityActive),
       permissionRequired: Boolean(raw?.permissionRequired),
+      storageError: typeof raw?.storageError === 'string' ? raw.storageError : null,
       pendingReview: normalizePendingRecording(raw?.pendingReview),
     };
   } catch {
@@ -158,7 +162,9 @@ export async function startIosQuickRecording(
   readonly sessionId?: string;
   readonly startedAtMs?: number;
   readonly liveActivityActive?: boolean;
+  readonly liveActivityDisabled?: boolean;
   readonly permissionDenied?: boolean;
+  readonly storageUnavailable?: boolean;
   readonly errorMessage?: string;
 }> {
   const mod = moduleOverride !== undefined ? moduleOverride : getNativeModule();
@@ -172,7 +178,9 @@ export async function startIosQuickRecording(
       sessionId: typeof res?.sessionId === 'string' ? res.sessionId : undefined,
       startedAtMs: typeof res?.startedAtMs === 'number' ? res.startedAtMs : undefined,
       liveActivityActive: Boolean(res?.liveActivityActive),
+      liveActivityDisabled: Boolean(res?.liveActivityDisabled),
       permissionDenied: Boolean(res?.permissionDenied),
+      storageUnavailable: Boolean(res?.storageUnavailable),
       errorMessage: typeof res?.errorMessage === 'string' ? res.errorMessage : undefined,
     };
   } catch (err) {
@@ -188,6 +196,7 @@ export async function stopIosQuickRecording(
 ): Promise<{
   readonly ok: boolean;
   readonly recording?: PendingQuickRecording | null;
+  readonly storageUnavailable?: boolean;
   readonly errorMessage?: string;
 }> {
   const mod = moduleOverride !== undefined ? moduleOverride : getNativeModule();
@@ -197,6 +206,7 @@ export async function stopIosQuickRecording(
     return {
       ok: Boolean(res?.ok),
       recording: normalizePendingRecording(res?.recording),
+      storageUnavailable: Boolean(res?.storageUnavailable),
       errorMessage: typeof res?.errorMessage === 'string' ? res.errorMessage : undefined,
     };
   } catch (err) {
