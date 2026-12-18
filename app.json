@@ -12,7 +12,10 @@
       "supportsTablet": false,
       "entitlements": {
         "com.apple.developer.kernel.extended-virtual-addressing": true,
-        "com.apple.developer.kernel.increased-memory-limit": true
+        "com.apple.developer.kernel.increased-memory-limit": true,
+        "com.apple.security.application-groups": [
+          "group.app.muki.assistant"
+        ]
       },
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
@@ -73,6 +76,7 @@
       "./plugins/withLocalReleaseSigning.cjs",
       "./plugins/withPixelQuickCapture.cjs",
       "./plugins/withFloatingVoiceOverlay.cjs",
+      "./plugins/withIosQuickRecording.cjs",
       "./plugins/withAndroidPrivacyManifest.cjs",
       "./plugins/withAndroidSizeOptimization.cjs",
       "llama.rn",
@@ -107,7 +111,24 @@
     ],
     "extra": {
       "eas": {
-        "projectId": "27aebdda-083a-4012-a303-56280c6121f0"
+        "projectId": "27aebdda-083a-4012-a303-56280c6121f0",
+        "build": {
+          "experimental": {
+            "ios": {
+              "appExtensions": [
+                {
+                  "targetName": "MukiQuickCaptureWidget",
+                  "bundleIdentifier": "app.muki.assistant.MukiQuickCaptureWidget",
+                  "entitlements": {
+                    "com.apple.security.application-groups": [
+                      "group.app.muki.assistant"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
       }
     }
   }

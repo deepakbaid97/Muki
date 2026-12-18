@@ -126,6 +126,7 @@ export function buildOfflinePackPlan(input: BuildOfflinePackPlanInput): OfflineP
 export interface OnboardingGateInput {
   readonly stepId: OnboardingStepId;
   readonly isWeb: boolean;
+  readonly platform?: 'ios' | 'android' | 'web';
   readonly micGranted: boolean;
   readonly packStartedOrCompleted: boolean;
   readonly packAvailable: boolean;
@@ -144,7 +145,9 @@ export interface OnboardingGateResult {
  */
 export function evaluateOnboardingStepGate(input: OnboardingGateInput): OnboardingGateResult {
   if (input.stepId === 'permissions') {
-    if (input.isWeb || input.micGranted) {
+    // On iOS, microphone permission is strictly requested just-in-time on first recording
+    // rather than blocking initial onboarding.
+    if (input.isWeb || input.platform === 'ios' || input.micGranted) {
       return { canContinue: true, hint: null };
     }
     return {

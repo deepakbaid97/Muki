@@ -79,6 +79,7 @@ export function SettingsOverviewView({
   showToast,
 }: SettingsOverviewViewProps) {
   const [overlayBusy, setOverlayBusy] = useState(false);
+  const [iosQuickGuideOpen, setIosQuickGuideOpen] = useState(false);
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [wipeBusy, setWipeBusy] = useState(false);
   const pendingOverlayAutoStartRef = useRef(false);
@@ -417,6 +418,52 @@ export function SettingsOverviewView({
           </View>
         )}
 
+        {Platform.OS === 'ios' && (
+          <View>
+            <SettingsRow
+              theme={theme}
+              icon="mic-circle-outline"
+              label="Quick Capture Shortcuts"
+              subtitle="Control Center, Lock Screen & Action Button"
+              value={iosQuickGuideOpen ? 'Hide' : 'Setup'}
+              chevron="forward"
+              onPress={() => setIosQuickGuideOpen((prev) => !prev)}
+            />
+            {iosQuickGuideOpen && (
+              <View
+                style={[
+                  styles.iosGuideBox,
+                  { backgroundColor: c.surfaceElevated, borderTopColor: c.border },
+                ]}
+              >
+                <Text style={[styles.iosGuideLine, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
+                  1. Control Center &amp; Lock Screen (iOS 18+)
+                </Text>
+                <Text style={[styles.iosGuideDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+                  Swipe down Control Center, tap +, choose Add a Control, and pick &ldquo;Record a
+                  thought&rdquo; under Muki.
+                </Text>
+
+                <Text style={[styles.iosGuideLine, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
+                  2. Action Button (iPhone 15 Pro &amp; newer)
+                </Text>
+                <Text style={[styles.iosGuideDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+                  Open iOS Settings → Action Button → Shortcut → select &ldquo;Record a thought&rdquo;
+                  under Muki.
+                </Text>
+
+                <Text style={[styles.iosGuideLine, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
+                  3. Dynamic Island Companion
+                </Text>
+                <Text style={[styles.iosGuideDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+                  Recording starts over any app. Tap Stop in the Dynamic Island anytime to choose
+                  Save or Discard.
+                </Text>
+              </View>
+            )}
+          </View>
+        )}
+
         <SettingsRow
           theme={theme}
           label="Sample Memories"
@@ -640,6 +687,20 @@ const styles = StyleSheet.create({
   },
   miniActionText: {
     fontSize: 12,
+  },
+  iosGuideBox: {
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    gap: 6,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  iosGuideLine: {
+    fontSize: 13,
+    marginTop: 4,
+  },
+  iosGuideDesc: {
+    fontSize: 12.5,
+    lineHeight: 18,
   },
   wipeConfirmBox: {
     padding: 16,

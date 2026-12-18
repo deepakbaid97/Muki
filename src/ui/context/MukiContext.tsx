@@ -18,6 +18,18 @@ import {
   subscribeFloatingOverlayEvents,
 } from '../../adapters/native/floating-overlay';
 import {
+  acknowledgeIosQuickRecordingSaved,
+  cleanupIosQuickStaleRecordings,
+  discardIosQuickRecordingTemp,
+  endIosQuickLiveActivity,
+  getIosQuickMicPermission,
+  getIosQuickRecordingStatus,
+  requestIosQuickMicPermission,
+  startIosQuickRecording,
+  stopIosQuickRecording,
+  subscribeIosQuickRecordingEvents,
+} from '../../adapters/native/ios-quick-recording';
+import {
   downloadEmbeddingModel,
   isEmbeddingModelDownloaded,
   isEmbeddingNativeAvailable,
@@ -64,6 +76,11 @@ import {
   OfflinePackSnapshot,
   buildOfflinePackPlan,
 } from '../../core/usecases/offline-model-pack';
+import {
+  QuickRecordingEntryPoint,
+  QuickRecordingSessionController,
+  QuickRecordingSnapshot,
+} from '../../core/usecases/quick-recording-session';
 import { shouldShowOnboarding } from '../../core/usecases/onboarding-flow';
 import {
   downloadLabsModel,
@@ -134,6 +151,12 @@ interface MukiContextValue {
   readonly openAppUpdateStore: () => Promise<void>;
   readonly dismissAppUpdate: () => Promise<void>;
   readonly dismissWhatsNew: () => Promise<void>;
+  readonly quickRecordingSnapshot: QuickRecordingSnapshot;
+  readonly startQuickRecording: (entryPoint: QuickRecordingEntryPoint) => Promise<QuickRecordingSnapshot>;
+  readonly stopQuickRecording: () => Promise<QuickRecordingSnapshot>;
+  readonly saveQuickRecording: () => Promise<QuickRecordingSnapshot>;
+  readonly discardQuickRecording: () => Promise<QuickRecordingSnapshot>;
+  readonly dismissQuickRecordingTerminalState: () => void;
   readonly refreshAll: () => Promise<void>;
 }
 
@@ -203,6 +226,75 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
   const [appUpdateSnapshot, setAppUpdateSnapshot] = useState<AppUpdateSnapshot>(() =>
     appUpdateControllerRef.current!.getSnapshot()
   );
+
+  const quickRecordingControllerRef = useRef<QuickRecordingSessionController | null>(null);
+  if (!quickRecordingControllerRef.current) {
+    quickRecordingControllerRef.current = new QuickRecordingSessionController({
+      getMicrophonePermission: () => getIosQuickMicPermission(),
+      requestMicrophonePermission: () => requestIosQuickMicPermission(),
+      startNativeRecording: (entryPoint) => startIosQuickRecording(entryPoint),
+      stopNativeRecording: () => stopIosQuickRecording(),
+      endLiveActivity: () => endIosQuickLiveActivity(),
+      getNativeStatus: () => getIosQuickRecordingStatus(),
+      deleteTemporaryRecording: (id) => discardIosQuickRecordingTemp(id),
+      acknowledgeTemporaryRecordingSaved: (id) => acknowledgeIosQuickRecordingSaved(id),
+      cleanupStaleTempRecordings: (maxAgeMs) => cleanupIosQuickStaleRecordings(maxAgeMs),
+      saveVoiceDraft: async (recording) => {
+        const { memory } = await service.saveVoiceDraft({
+          uri: recording.uri,
+          mimeType: recording.mimeType || 'audio/wav',
+          durationMs: Math.max(1000, Math.round(recording.durationMs || 1000)),
+          sizeBytes: Math.max(12_000, Math.round(recording.sizeBytes || 12_000)),
+          waveformSamples:
+            recording.waveformSamples.length > 0
+              ? recording.waveformSamples
+              : [0.24, 0.44, 0.62, 0.48, 0.32, 0.5, 0.36],
+        });
+        await refreshAllRef.current();
+        return { memoryId: memory.id };
+      },
+      processSavedVoiceDraft: async (memoryId) => {
+        const job = backgroundQueueRef.current
+          .catch(() => {})
+          .then(async () => {
+            await service.processVoiceDraft(memoryId);
+            await refreshAllRef.current();
+          });
+        backgroundQueueRef.current = job.then(
+          () => undefined,
+          () => undefined
+        );
+        await job;
+      },
+      onSnapshotChange: (nextSnap) => {
+        setQuickRecordingSnapshot(nextSnap);
+      },
+    });
+  }
+  const [quickRecordingSnapshot, setQuickRecordingSnapshot] = useState<QuickRecordingSnapshot>(() =>
+    quickRecordingControllerRef.current!.getSnapshot()
+  );
+
+  const startQuickRecording = useCallback(
+    async (entryPoint: QuickRecordingEntryPoint) =>
+      quickRecordingControllerRef.current!.startRecording(entryPoint),
+    []
+  );
+  const stopQuickRecording = useCallback(
+    async () => quickRecordingControllerRef.current!.stopRecording(),
+    []
+  );
+  const saveQuickRecording = useCallback(
+    async () => quickRecordingControllerRef.current!.saveRecording(),
+    []
+  );
+  const discardQuickRecording = useCallback(
+    async () => quickRecordingControllerRef.current!.discardRecording(),
+    []
+  );
+  const dismissQuickRecordingTerminalState = useCallback(() => {
+    quickRecordingControllerRef.current!.acknowledgeTerminalState();
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -321,12 +413,30 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
         setOnboardingOpen(false);
         setSettingsOpen(true);
         showToast('Enable Floating Voice Badge permissions below');
+      } else if (parsed.path === 'quick-recording' || parsed.hostname === 'quick-recording') {
+        const action = typeof parsed.queryParams?.action === 'string' ? parsed.queryParams.action : 'review';
+        const rawSource = typeof parsed.queryParams?.source === 'string' ? parsed.queryParams.source : 'lock_screen';
+        const entryPoint: QuickRecordingEntryPoint =
+          rawSource === 'control_center' ||
+          rawSource === 'lock_screen' ||
+          rawSource === 'action_button' ||
+          rawSource === 'app'
+            ? rawSource
+            : 'lock_screen';
+        setOnboardingOpen(false);
+        if (action === 'start') {
+          startQuickRecording(entryPoint).catch(() => {});
+        } else if (action === 'stop') {
+          stopQuickRecording().catch(() => {});
+        } else {
+          quickRecordingControllerRef.current?.reconcileOnLaunch().catch(() => {});
+        }
       }
     };
     Linking.getInitialURL().then(handleUrl).catch(() => {});
     const sub = Linking.addEventListener('url', (event) => handleUrl(event.url));
     return () => sub.remove();
-  }, [openCapture, showToast]);
+  }, [openCapture, showToast, startQuickRecording, stopQuickRecording]);
 
   // Web/tablet keyboard shortcut: Ctrl+K or Cmd+K opens Quick Capture
   useEffect(() => {
@@ -561,6 +671,24 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
     refreshOverlayState().catch(() => {});
     drainOverlayQueue().catch(() => {});
     service.backfillSemanticIndex().catch(() => {});
+    if (Platform.OS === 'ios') {
+      quickRecordingControllerRef.current?.reconcileOnLaunch().catch(() => {});
+    }
+
+    const unsubIosQuick =
+      Platform.OS === 'ios'
+        ? subscribeIosQuickRecordingEvents({
+            onStateChanged: () => {
+              quickRecordingControllerRef.current?.reconcileOnLaunch().catch(() => {});
+            },
+            onAwaitingReview: () => {
+              quickRecordingControllerRef.current?.reconcileOnLaunch().catch(() => {});
+            },
+            onPermissionRequired: () => {
+              quickRecordingControllerRef.current?.reconcileOnLaunch().catch(() => {});
+            },
+          })
+        : () => {};
 
     const unsubOverlay = subscribeFloatingOverlayEvents({
       onRecordingReady: (capture) => {
@@ -593,6 +721,9 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
           .catch(() => {});
         refreshOverlayState().catch(() => {});
         drainOverlayQueue().catch(() => {});
+        if (Platform.OS === 'ios') {
+          quickRecordingControllerRef.current?.reconcileOnLaunch().catch(() => {});
+        }
         if (!onboardingOpen) {
           checkForAppUpdate().catch(() => {});
         }
@@ -601,6 +732,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       unsubOverlay();
+      unsubIosQuick();
       appStateSub.remove();
     };
   }, [ready, onboardingOpen, refreshOverlayState, drainOverlayQueue, ingestOverlayCapture, checkForAppUpdate]);
@@ -745,6 +877,12 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       openAppUpdateStore,
       dismissAppUpdate,
       dismissWhatsNew,
+      quickRecordingSnapshot,
+      startQuickRecording,
+      stopQuickRecording,
+      saveQuickRecording,
+      discardQuickRecording,
+      dismissQuickRecordingTerminalState,
       refreshAll,
     }),
     [
@@ -796,6 +934,12 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       openAppUpdateStore,
       dismissAppUpdate,
       dismissWhatsNew,
+      quickRecordingSnapshot,
+      startQuickRecording,
+      stopQuickRecording,
+      saveQuickRecording,
+      discardQuickRecording,
+      dismissQuickRecordingTerminalState,
       refreshAll,
     ]
   );

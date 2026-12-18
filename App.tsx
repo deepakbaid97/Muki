@@ -22,6 +22,7 @@ import { OnboardingScreen } from './src/ui/screens/OnboardingScreen';
 import { VaultScreen } from './src/ui/screens/VaultScreen';
 import { WeekScreen } from './src/ui/screens/WeekScreen';
 import { QuickCaptureOverlay } from './src/ui/components/QuickCaptureOverlay';
+import { QuickRecordingReviewModal } from './src/ui/components/QuickRecordingReviewModal';
 import { MemoryDetailModal } from './src/ui/components/MemoryDetailModal';
 import { ReviewSheetModal } from './src/ui/components/ReviewSheetModal';
 import { PrivacySettingsModal } from './src/ui/components/PrivacySettingsModal';
@@ -222,6 +223,7 @@ function MukiShell({ fontsReady }: { readonly fontsReady: boolean }) {
 
           {/* Serene Global Overlays */}
           <QuickCaptureOverlay />
+          <QuickRecordingReviewModal />
           <MemoryDetailModal />
           <ReviewSheetModal />
           <PrivacySettingsModal />
