@@ -18,7 +18,7 @@ public enum MukiRecordingIntentError: Error, CustomLocalizedStringResourceConver
 /// recording over other apps while displaying the system indicator and mandatory Live Activity.
 /// If Live Activities are disabled or fail to start, startup is rolled back and an error is thrown.
 @available(iOS 18.0, *)
-public struct StartThoughtRecordingIntent: AudioRecordingIntent, LiveActivityIntent, ForegroundContinuableIntent {
+public struct StartThoughtRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
   public static var title: LocalizedStringResource = "Record a thought"
   public static var description = IntentDescription(
     "Start recording a voice thought in Muki in the background (requires iOS 18+ and Live Activities)."
@@ -57,6 +57,11 @@ public struct StartThoughtRecordingIntent: AudioRecordingIntent, LiveActivityInt
     return .result()
   }
 }
+
+#if !MUKI_WIDGET_EXTENSION
+@available(iOS 18.0, *)
+extension StartThoughtRecordingIntent: ForegroundContinuableIntent {}
+#endif
 
 /// Triggered from the Expanded Dynamic Island or Lock Screen Live Activity
 /// to stop the active recording and open Muki directly on the Save or Discard review sheet.
