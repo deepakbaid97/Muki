@@ -32,6 +32,7 @@ export interface PendingQuickRecording {
   readonly entryPoint: QuickRecordingEntryPoint;
   readonly interruptedReason?: string | null;
   readonly recoveredAfterTermination?: boolean;
+  readonly autoSave?: boolean;
 }
 
 export interface LiveActivitySyncState {
@@ -46,6 +47,8 @@ export interface QuickRecordingSnapshot {
   readonly activeSessionId: string | null;
   readonly entryPoint: QuickRecordingEntryPoint | null;
   readonly startedAtMs: number | null;
+  readonly isPaused?: boolean;
+  readonly pausedElapsedMs?: number;
   readonly liveActivity: LiveActivitySyncState;
   readonly pendingRecording: PendingQuickRecording | null;
   readonly savedMemoryId: string | null;
@@ -57,6 +60,8 @@ export interface QuickRecordingSnapshot {
 
 export interface NativeQuickRecordingStatus {
   readonly isRecording: boolean;
+  readonly isPaused?: boolean;
+  readonly pausedElapsedMs?: number;
   readonly sessionId: string | null;
   readonly entryPoint: QuickRecordingEntryPoint | null;
   readonly startedAtMs: number | null;
@@ -86,6 +91,10 @@ export interface QuickRecordingControllerDeps {
     readonly recording?: PendingQuickRecording | null;
     readonly storageUnavailable?: boolean;
     readonly errorMessage?: string;
+  }>;
+  readonly togglePauseNativeRecording?: () => Promise<{
+    readonly ok: boolean;
+    readonly isPaused: boolean;
   }>;
   readonly endLiveActivity: () => Promise<void>;
   readonly getNativeStatus: () => Promise<NativeQuickRecordingStatus>;
@@ -122,6 +131,8 @@ function createIdleSnapshot(overrides?: Partial<QuickRecordingSnapshot>): QuickR
     activeSessionId: null,
     entryPoint: null,
     startedAtMs: null,
+    isPaused: false,
+    pausedElapsedMs: 0,
     liveActivity: INACTIVE_LIVE_ACTIVITY,
     pendingRecording: null,
     savedMemoryId: null,
@@ -292,6 +303,8 @@ export class QuickRecordingSessionController {
           activeSessionId: res.sessionId,
           entryPoint,
           startedAtMs,
+          isPaused: false,
+          pausedElapsedMs: 0,
           liveActivity: liveActive
             ? {
                 active: true,
@@ -325,6 +338,30 @@ export class QuickRecordingSessionController {
       return await op;
     } finally {
       this.inFlightOp = null;
+    }
+  }
+
+  async togglePauseRecording(): Promise<QuickRecordingSnapshot> {
+    if (this.snapshot.state !== 'Recording' || !this.deps.togglePauseNativeRecording) {
+      return this.snapshot;
+    }
+    try {
+      const res = await this.deps.togglePauseNativeRecording();
+      if (!res.ok) return this.snapshot;
+      const now = this.now();
+      const elapsed = res.isPaused
+        ? Math.max(0, now - (this.snapshot.startedAtMs ?? now))
+        : this.snapshot.pausedElapsedMs ?? 0;
+      return this.transition({
+        ...this.snapshot,
+        isPaused: res.isPaused,
+        pausedElapsedMs: elapsed,
+        startedAtMs: res.isPaused
+          ? this.snapshot.startedAtMs
+          : now - (this.snapshot.pausedElapsedMs ?? 0),
+      });
+    } catch {
+      return this.snapshot;
     }
   }
 
@@ -515,6 +552,8 @@ export class QuickRecordingSessionController {
           activeSessionId: native.sessionId,
           entryPoint: native.entryPoint ?? 'control_center',
           startedAtMs,
+          isPaused: Boolean(native.isPaused),
+          pausedElapsedMs: native.pausedElapsedMs ?? 0,
           liveActivity: native.liveActivityActive
             ? {
                 active: true,

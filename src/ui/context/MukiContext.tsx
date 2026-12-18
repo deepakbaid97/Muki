@@ -28,6 +28,7 @@ import {
   startIosQuickRecording,
   stopIosQuickRecording,
   subscribeIosQuickRecordingEvents,
+  toggleIosQuickRecordingPause,
 } from '../../adapters/native/ios-quick-recording';
 import {
   downloadEmbeddingModel,
@@ -153,6 +154,7 @@ interface MukiContextValue {
   readonly dismissWhatsNew: () => Promise<void>;
   readonly quickRecordingSnapshot: QuickRecordingSnapshot;
   readonly startQuickRecording: (entryPoint: QuickRecordingEntryPoint) => Promise<QuickRecordingSnapshot>;
+  readonly togglePauseQuickRecording: () => Promise<QuickRecordingSnapshot>;
   readonly stopQuickRecording: () => Promise<QuickRecordingSnapshot>;
   readonly saveQuickRecording: () => Promise<QuickRecordingSnapshot>;
   readonly discardQuickRecording: () => Promise<QuickRecordingSnapshot>;
@@ -234,6 +236,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       requestMicrophonePermission: () => requestIosQuickMicPermission(),
       startNativeRecording: (entryPoint) => startIosQuickRecording(entryPoint),
       stopNativeRecording: () => stopIosQuickRecording(),
+      togglePauseNativeRecording: () => toggleIosQuickRecordingPause(),
       endLiveActivity: () => endIosQuickLiveActivity(),
       getNativeStatus: () => getIosQuickRecordingStatus(),
       deleteTemporaryRecording: (id) => discardIosQuickRecordingTemp(id),
@@ -280,6 +283,10 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       quickRecordingControllerRef.current!.startRecording(entryPoint),
     []
   );
+  const togglePauseQuickRecording = useCallback(
+    async () => quickRecordingControllerRef.current!.togglePauseRecording(),
+    []
+  );
   const stopQuickRecording = useCallback(
     async () => quickRecordingControllerRef.current!.stopRecording(),
     []
@@ -295,6 +302,27 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
   const dismissQuickRecordingTerminalState = useCallback(() => {
     quickRecordingControllerRef.current!.acknowledgeTerminalState();
   }, []);
+
+  const autoSavedQuickIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const pending = quickRecordingSnapshot.pendingRecording;
+    if (
+      quickRecordingSnapshot.state === 'AwaitingReview' &&
+      pending?.autoSave &&
+      autoSavedQuickIdRef.current !== pending.id
+    ) {
+      autoSavedQuickIdRef.current = pending.id;
+      saveQuickRecording().catch(() => {});
+    }
+    if (quickRecordingSnapshot.state === 'Completed') {
+      dismissQuickRecordingTerminalState();
+    }
+  }, [
+    quickRecordingSnapshot.state,
+    quickRecordingSnapshot.pendingRecording,
+    saveQuickRecording,
+    dismissQuickRecordingTerminalState,
+  ]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -881,6 +909,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       dismissWhatsNew,
       quickRecordingSnapshot,
       startQuickRecording,
+      togglePauseQuickRecording,
       stopQuickRecording,
       saveQuickRecording,
       discardQuickRecording,
@@ -938,6 +967,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       dismissWhatsNew,
       quickRecordingSnapshot,
       startQuickRecording,
+      togglePauseQuickRecording,
       stopQuickRecording,
       saveQuickRecording,
       discardQuickRecording,

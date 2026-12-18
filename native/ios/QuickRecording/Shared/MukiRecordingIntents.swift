@@ -13,15 +13,16 @@ public enum MukiRecordingIntentError: Error, CustomLocalizedStringResourceConver
   }
 }
 
-/// Primary iOS 18+ Control Center, Lock Screen Control, and Action Button Control intent.
+/// Primary iOS 18+ Control Center, Lock Screen Control, Lock Screen Widget, and Action Button Control intent.
 /// Adopts `AudioRecordingIntent` + `LiveActivityIntent` so iOS allows background audio
 /// recording over other apps while displaying the system indicator and mandatory Live Activity.
+/// Pressing again while already recording toggles cleanly to stop & auto-save in the background.
 /// If Live Activities are disabled or fail to start, startup is rolled back and an error is thrown.
 @available(iOS 18.0, *)
 public struct StartThoughtRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
   public static var title: LocalizedStringResource = "Record a thought"
   public static var description = IntentDescription(
-    "Start recording a voice thought in Muki in the background (requires iOS 18+ and Live Activities)."
+    "Start or stop recording a voice thought in Muki in the background (requires iOS 18+ and Live Activities)."
   )
   public static var openAppWhenRun: Bool = false
 
@@ -30,6 +31,13 @@ public struct StartThoughtRecordingIntent: AudioRecordingIntent, LiveActivityInt
   @MainActor
   public func perform() async throws -> some IntentResult {
     #if !MUKI_WIDGET_EXTENSION
+    // Toggle behavior: if a quick recording is already active (or paused), pressing
+    // the Control Center button or Action Button again stops and auto-saves it in the background.
+    if MukiQuickRecordingCoordinator.shared.hasActiveSession {
+      _ = await MukiQuickRecordingCoordinator.shared.stopRecording(autoSave: true)
+      return .result()
+    }
+
     let outcome = await MukiQuickRecordingCoordinator.shared.startRecordingFromIntent(
       entryPoint: "control_center"
     )
@@ -64,21 +72,42 @@ extension StartThoughtRecordingIntent: ForegroundContinuableIntent {}
 #endif
 
 /// Triggered from the Expanded Dynamic Island or Lock Screen Live Activity
-/// to stop the active recording and open Muki directly on the Save or Discard review sheet.
+/// to pause or resume the active recording directly in the background without opening Muki.
 @available(iOS 16.1, *)
-public struct StopThoughtRecordingIntent: LiveActivityIntent {
-  public static var title: LocalizedStringResource = "Stop recording"
+public struct TogglePauseThoughtRecordingIntent: LiveActivityIntent {
+  public static var title: LocalizedStringResource = "Pause or resume recording"
   public static var description = IntentDescription(
-    "Stop recording your thought and review it to save or discard."
+    "Pause or resume your active Muki voice recording from the Dynamic Island or Lock Screen."
   )
-  public static var openAppWhenRun: Bool = true
+  public static var openAppWhenRun: Bool = false
 
   public init() {}
 
   @MainActor
   public func perform() async throws -> some IntentResult {
     #if !MUKI_WIDGET_EXTENSION
-    _ = await MukiQuickRecordingCoordinator.shared.stopRecording()
+    _ = await MukiQuickRecordingCoordinator.shared.togglePauseRecording()
+    #endif
+    return .result()
+  }
+}
+
+/// Triggered from the Expanded Dynamic Island or Lock Screen Live Activity
+/// to stop the active recording cleanly in the background without forcing Muki to the foreground.
+@available(iOS 16.1, *)
+public struct StopThoughtRecordingIntent: LiveActivityIntent {
+  public static var title: LocalizedStringResource = "Stop recording"
+  public static var description = IntentDescription(
+    "Stop recording your thought in the background and queue it to save in Muki."
+  )
+  public static var openAppWhenRun: Bool = false
+
+  public init() {}
+
+  @MainActor
+  public func perform() async throws -> some IntentResult {
+    #if !MUKI_WIDGET_EXTENSION
+    _ = await MukiQuickRecordingCoordinator.shared.stopRecording(autoSave: true)
     #endif
     return .result()
   }
@@ -127,7 +156,7 @@ public struct MukiAppShortcutsProvider: AppShortcutsProvider {
         "Start recording in \(.applicationName)"
       ],
       shortTitle: "Record a thought",
-      systemImageName: "mic.fill"
+      systemImageName: "waveform.badge.mic"
     )
   }
 }

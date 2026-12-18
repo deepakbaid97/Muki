@@ -48,7 +48,12 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
   private var activeEntryPoint: String?
   private var activeFileURL: URL?
   private var activeStartedAt: Date?
+  private var segmentStartedAt: Date?
+  private var accumulatedDurationSeconds: TimeInterval = 0
+  private var isPausedState = false
   private var activeLiveActivityId: String?
+  private var lastLiveActivityUpdateAt: Date = .distantPast
+  private var wavePhase = 0
   private var isStarting = false
   private var activeStopTask: Task<MukiStopRecordingOutcome, Never>?
   private var meterTimer: Timer?
@@ -64,7 +69,15 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
   }
 
   public var isRecording: Bool {
-    return recorder?.isRecording == true
+    return recorder?.isRecording == true || isPausedState
+  }
+
+  public var hasActiveSession: Bool {
+    return recorder != nil && activeSessionId != nil
+  }
+
+  public var isPaused: Bool {
+    return isPausedState
   }
 
   public func microphonePermissionStatus() -> String {
@@ -291,6 +304,77 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
       )
     }
 
+    let startedAt = Date()
+
+    // 3. Start the Live Activity FIRST (before AVAudioSession.setActive(true))!
+    //    Apple's iOS 18 AudioRecordingIntent enforces that a Live Activity is active before
+    //    activating background audio recording; starting AVAudioSession first can fail silently
+    //    when launched from Control Center, Lock Screen, or Action Button.
+    let liveResult = await startLiveActivity(
+      sessionId: sessionId,
+      entryPoint: entryPoint,
+      startedAt: startedAt
+    )
+
+    let liveActivityActive: Bool
+    switch liveResult {
+    case .started(let activityId):
+      liveActivityActive = true
+      activeLiveActivityId = activityId
+    case .disabled:
+      if requireLiveActivity {
+        await endAllLiveActivities()
+        return MukiStartRecordingOutcome(
+          ok: false,
+          sessionId: nil,
+          startedAtMs: nil,
+          liveActivityActive: false,
+          liveActivityDisabled: true,
+          permissionDenied: false,
+          needsForegroundPermission: false,
+          storageUnavailable: false,
+          errorMessage: "Live Activities are turned off for Muki. Enable Live Activities in iOS Settings to record in the background."
+        )
+      }
+      liveActivityActive = false
+      activeLiveActivityId = nil
+    case .unsupported:
+      if requireLiveActivity {
+        await endAllLiveActivities()
+        return MukiStartRecordingOutcome(
+          ok: false,
+          sessionId: nil,
+          startedAtMs: nil,
+          liveActivityActive: false,
+          liveActivityDisabled: false,
+          permissionDenied: false,
+          needsForegroundPermission: false,
+          storageUnavailable: false,
+          errorMessage: "Live Activities are required for background AudioRecordingIntent capture."
+        )
+      }
+      liveActivityActive = false
+      activeLiveActivityId = nil
+    case .failed(let reason):
+      if requireLiveActivity {
+        await endAllLiveActivities()
+        return MukiStartRecordingOutcome(
+          ok: false,
+          sessionId: nil,
+          startedAtMs: nil,
+          liveActivityActive: false,
+          liveActivityDisabled: false,
+          permissionDenied: false,
+          needsForegroundPermission: false,
+          storageUnavailable: false,
+          errorMessage: "Could not start recording Live Activity: \(reason)"
+        )
+      }
+      liveActivityActive = false
+      activeLiveActivityId = nil
+    }
+
+    // 4. Activate AVAudioSession and start AVAudioRecorder now that the Live Activity is running
     let session = AVAudioSession.sharedInstance()
     do {
       try session.setCategory(
@@ -300,6 +384,7 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
       )
       try session.setActive(true, options: [])
     } catch {
+      activeLiveActivityId = nil
       await endAllLiveActivities()
       return MukiStartRecordingOutcome(
         ok: false,
@@ -340,6 +425,7 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
     } catch {
       try? FileManager.default.removeItem(at: fileURL)
       try? session.setActive(false, options: [.notifyOthersOnDeactivation])
+      activeLiveActivityId = nil
       await endAllLiveActivities()
       return MukiStartRecordingOutcome(
         ok: false,
@@ -352,74 +438,6 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
         storageUnavailable: false,
         errorMessage: "Could not start recording: \(error.localizedDescription)"
       )
-    }
-
-    let startedAt = Date()
-
-    // 3. Await stale-activity cleanup and Live Activity creation BEFORE declaring startup complete.
-    //    If Live Activity is required (AudioRecordingIntent) and fails, roll back recorder & audio session.
-    let liveResult = await startLiveActivity(
-      sessionId: sessionId,
-      entryPoint: entryPoint,
-      startedAt: startedAt
-    )
-
-    let liveActivityActive: Bool
-    switch liveResult {
-    case .started(let activityId):
-      liveActivityActive = true
-      activeLiveActivityId = activityId
-    case .disabled:
-      if requireLiveActivity {
-        await rollbackFailedStartup(recorder: newRecorder, fileURL: fileURL, session: session)
-        return MukiStartRecordingOutcome(
-          ok: false,
-          sessionId: nil,
-          startedAtMs: nil,
-          liveActivityActive: false,
-          liveActivityDisabled: true,
-          permissionDenied: false,
-          needsForegroundPermission: false,
-          storageUnavailable: false,
-          errorMessage: "Live Activities are turned off for Muki. Enable Live Activities in iOS Settings to record in the background."
-        )
-      }
-      liveActivityActive = false
-      activeLiveActivityId = nil
-    case .unsupported:
-      if requireLiveActivity {
-        await rollbackFailedStartup(recorder: newRecorder, fileURL: fileURL, session: session)
-        return MukiStartRecordingOutcome(
-          ok: false,
-          sessionId: nil,
-          startedAtMs: nil,
-          liveActivityActive: false,
-          liveActivityDisabled: false,
-          permissionDenied: false,
-          needsForegroundPermission: false,
-          storageUnavailable: false,
-          errorMessage: "Live Activities are required for background AudioRecordingIntent capture."
-        )
-      }
-      liveActivityActive = false
-      activeLiveActivityId = nil
-    case .failed(let reason):
-      if requireLiveActivity {
-        await rollbackFailedStartup(recorder: newRecorder, fileURL: fileURL, session: session)
-        return MukiStartRecordingOutcome(
-          ok: false,
-          sessionId: nil,
-          startedAtMs: nil,
-          liveActivityActive: false,
-          liveActivityDisabled: false,
-          permissionDenied: false,
-          needsForegroundPermission: false,
-          storageUnavailable: false,
-          errorMessage: "Could not start recording Live Activity: \(reason)"
-        )
-      }
-      liveActivityActive = false
-      activeLiveActivityId = nil
     }
 
     do {
@@ -453,6 +471,11 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
     activeEntryPoint = entryPoint
     activeFileURL = fileURL
     activeStartedAt = startedAt
+    segmentStartedAt = startedAt
+    accumulatedDurationSeconds = 0
+    isPausedState = false
+    wavePhase = 0
+    lastLiveActivityUpdateAt = Date()
     waveformSamples = []
 
     startMeterSampling()
@@ -471,6 +494,54 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
     )
   }
 
+  /// Pauses or resumes the active quick recording without ending the session or Live Activity.
+  /// Called from the Dynamic Island / Lock Screen Live Activity Pause button or the in-app sheet.
+  public func togglePauseRecording() async -> Bool {
+    guard let currentRecorder = recorder, let sessionId = activeSessionId else {
+      return false
+    }
+
+    if !isPausedState {
+      let now = Date()
+      if let segStart = segmentStartedAt ?? activeStartedAt {
+        accumulatedDurationSeconds += max(0, now.timeIntervalSince(segStart))
+      }
+      currentRecorder.pause()
+      isPausedState = true
+      segmentStartedAt = nil
+      await updateActiveLiveActivity(
+        sessionId: sessionId,
+        isPaused: true,
+        startedAt: activeStartedAt ?? now,
+        pausedElapsedSeconds: accumulatedDurationSeconds,
+        audioLevel: 0.08,
+        statusText: "Paused"
+      )
+      broadcastStateChange()
+      return true
+    } else {
+      let now = Date()
+      guard currentRecorder.record() else {
+        return false
+      }
+      isPausedState = false
+      segmentStartedAt = now
+      let effectiveStartedAt = now.addingTimeInterval(-accumulatedDurationSeconds)
+      activeStartedAt = effectiveStartedAt
+      wavePhase += 1
+      await updateActiveLiveActivity(
+        sessionId: sessionId,
+        isPaused: false,
+        startedAt: effectiveStartedAt,
+        pausedElapsedSeconds: accumulatedDurationSeconds,
+        audioLevel: 0.35,
+        statusText: "Recording"
+      )
+      broadcastStateChange()
+      return true
+    }
+  }
+
   private func rollbackFailedStartup(
     recorder failedRecorder: AVAudioRecorder,
     fileURL: URL,
@@ -484,6 +555,9 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
     activeEntryPoint = nil
     activeFileURL = nil
     activeStartedAt = nil
+    segmentStartedAt = nil
+    accumulatedDurationSeconds = 0
+    isPausedState = false
     activeLiveActivityId = nil
     try? session.setActive(false, options: [.notifyOthersOnDeactivation])
     await endAllLiveActivities()
@@ -493,7 +567,10 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
 
   /// Coalesces duplicate or simultaneous stop requests (e.g. Dynamic Island Stop +
   /// incoming call audio interruption) so recording finalization executes exactly once.
-  public func stopRecording(interruptedReason: String? = nil) async -> MukiStopRecordingOutcome {
+  public func stopRecording(
+    interruptedReason: String? = nil,
+    autoSave: Bool = false
+  ) async -> MukiStopRecordingOutcome {
     if let existingStop = activeStopTask {
       return await existingStop.value
     }
@@ -507,7 +584,10 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
           errorMessage: "Recording coordinator unavailable."
         )
       }
-      return await self.performStopRecording(interruptedReason: interruptedReason)
+      return await self.performStopRecording(
+        interruptedReason: interruptedReason,
+        autoSave: autoSave
+      )
     }
     activeStopTask = task
     let outcome = await task.value
@@ -515,7 +595,10 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
     return outcome
   }
 
-  private func performStopRecording(interruptedReason: String? = nil) async -> MukiStopRecordingOutcome {
+  private func performStopRecording(
+    interruptedReason: String? = nil,
+    autoSave: Bool = false
+  ) async -> MukiStopRecordingOutcome {
     guard let currentRecorder = recorder, let sessionId = activeSessionId, let fileURL = activeFileURL else {
       await endAllLiveActivities()
       let existing = try? store.loadPendingReview()
@@ -531,9 +614,13 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
 
     let startedAt = activeStartedAt ?? Date()
     let entryPoint = activeEntryPoint ?? "control_center"
+    let activeSegmentSeconds = isPausedState
+      ? 0
+      : max(0, Date().timeIntervalSince(segmentStartedAt ?? startedAt))
+    let totalTrackedSeconds = accumulatedDurationSeconds + activeSegmentSeconds
     let elapsedMs = max(
       Int(currentRecorder.currentTime * 1000),
-      Int(Date().timeIntervalSince(startedAt) * 1000)
+      Int(totalTrackedSeconds * 1000)
     )
 
     currentRecorder.stop()
@@ -542,6 +629,9 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
     activeEntryPoint = nil
     activeFileURL = nil
     activeStartedAt = nil
+    segmentStartedAt = nil
+    accumulatedDurationSeconds = 0
+    isPausedState = false
     activeLiveActivityId = nil
 
     try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
@@ -575,7 +665,8 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
       startedAtMs: startedAt.timeIntervalSince1970 * 1000,
       stoppedAtMs: Date().timeIntervalSince1970 * 1000,
       entryPoint: entryPoint,
-      interruptedReason: interruptedReason
+      interruptedReason: interruptedReason,
+      autoSave: autoSave ? true : nil
     )
 
     do {
@@ -624,6 +715,8 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
 
     var dict: [String: Any] = [
       "isRecording": recordingNow,
+      "isPaused": recordingNow && isPausedState,
+      "pausedElapsedMs": Int(accumulatedDurationSeconds * 1000),
       "liveActivityActive": liveActive,
       "permissionRequired": !recordingNow && runtime.permissionRequired,
     ]
@@ -841,19 +934,64 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
     }
   }
 
+  private func updateActiveLiveActivity(
+    sessionId: String,
+    isPaused: Bool,
+    startedAt: Date,
+    pausedElapsedSeconds: Double,
+    audioLevel: Double,
+    statusText: String
+  ) async {
+    guard #available(iOS 16.1, *) else { return }
+    let activities = Activity<MukiRecordingActivityAttributes>.activities
+    guard let activity = activities.first(where: { $0.id == activeLiveActivityId }) ?? activities.first else {
+      return
+    }
+    let nextState = MukiRecordingActivityAttributes.ContentState(
+      isRecording: true,
+      isPaused: isPaused,
+      startedAt: startedAt,
+      pausedElapsedSeconds: pausedElapsedSeconds,
+      audioLevel: audioLevel,
+      wavePhase: wavePhase,
+      statusText: statusText,
+      sessionId: sessionId
+    )
+    await activity.update(ActivityContent(state: nextState, staleDate: nil))
+  }
+
   // MARK: - Metering & Waveform
 
   private func startMeterSampling() {
     stopMeterSampling()
     meterTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
       Task { @MainActor [weak self] in
-        guard let self, let rec = self.recorder, rec.isRecording else { return }
+        guard let self, let rec = self.recorder, rec.isRecording, !self.isPausedState else { return }
         rec.updateMeters()
         let db = rec.averagePower(forChannel: 0)
         let clamped = max(-60.0, min(0.0, Double(db)))
         let normalized = 0.14 + ((clamped + 60.0) / 60.0) * 0.84
         if self.waveformSamples.count < 400 {
           self.waveformSamples.append((normalized * 100).rounded() / 100)
+        }
+
+        // Push live audio level updates to the Dynamic Island & Lock Screen Live Activity (~2 Hz)
+        let now = Date()
+        if
+          let sessionId = self.activeSessionId,
+          let startedAt = self.activeStartedAt,
+          now.timeIntervalSince(self.lastLiveActivityUpdateAt) >= 0.45
+        {
+          self.lastLiveActivityUpdateAt = now
+          self.wavePhase += 1
+          await self.updateActiveLiveActivity(
+            sessionId: sessionId,
+            isPaused: false,
+            startedAt: startedAt,
+            pausedElapsedSeconds: self.accumulatedDurationSeconds,
+            audioLevel: normalized,
+            statusText: "Recording"
+          )
         }
       }
     }

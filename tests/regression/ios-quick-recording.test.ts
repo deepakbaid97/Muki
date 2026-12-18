@@ -738,4 +738,67 @@ describe('iOS Quick Recording: State Machine, Live Activity Sync, Review & Recov
     const pluginSrc = readRepoFile('plugins/withIosQuickRecording.cjs');
     expect(pluginSrc).toContain("config.ios?.supportsTablet === false ? '\"1\"' : '\"1,2\"'");
   });
+
+  it('starts Live Activity before AVAudioSession activation, supports Dynamic Island pause/stop in background, and renders cute Muki mascot with waves', () => {
+    const coordinatorSwift = readRepoFile(
+      'native/ios/QuickRecording/App/MukiQuickRecordingCoordinator.swift'
+    );
+    const startInternalIdx = coordinatorSwift.indexOf('private func startRecordingInternal(');
+    const togglePauseIdx = coordinatorSwift.indexOf('public func togglePauseRecording()');
+    const startInternalBlock = coordinatorSwift.slice(startInternalIdx, togglePauseIdx);
+    const liveActivityIdx = startInternalBlock.indexOf('await startLiveActivity(');
+    const audioSessionIdx = startInternalBlock.indexOf('session.setActive(true');
+    expect(liveActivityIdx).toBeGreaterThan(-1);
+    expect(audioSessionIdx).toBeGreaterThan(liveActivityIdx);
+    expect(coordinatorSwift).toContain('public func togglePauseRecording()');
+
+    const intentsSwift = readRepoFile('native/ios/QuickRecording/Shared/MukiRecordingIntents.swift');
+    expect(intentsSwift).toContain('public struct TogglePauseThoughtRecordingIntent: LiveActivityIntent');
+    const stopIntentBlock = intentsSwift.slice(
+      intentsSwift.indexOf('public struct StopThoughtRecordingIntent'),
+      intentsSwift.indexOf('public struct RecordThoughtShortcutIntent')
+    );
+    expect(stopIntentBlock).toContain('public static var openAppWhenRun: Bool = false');
+    expect(stopIntentBlock).toContain('stopRecording(autoSave: true)');
+
+    const widgetSwift = readRepoFile(
+      'native/ios/QuickRecording/Widget/MukiQuickCaptureWidgetBundle.swift'
+    );
+    expect(widgetSwift).toContain('struct MukiMascotView');
+    expect(widgetSwift).toContain('struct MukiWaveBarsView');
+    expect(widgetSwift).toContain('TogglePauseThoughtRecordingIntent()');
+    expect(widgetSwift).toContain('Button(intent: StartThoughtRecordingIntent())');
+    expect(widgetSwift).not.toContain('systemName: "mic.fill"');
+    expect(widgetSwift).not.toContain('systemImage: "mic.fill"');
+
+    const modalSrc = readRepoFile('src/ui/components/QuickRecordingReviewModal.tsx');
+    expect(modalSrc).not.toContain("state === 'Processing' ||");
+    expect(modalSrc).toContain('isAutoSaving');
+  });
+
+  it('supports pausing and resuming an active quick recording in the controller', async () => {
+    let paused = false;
+    let clock = 1_000_000;
+    const h = createHarness({
+      now: () => clock,
+      togglePauseNativeRecording: async () => {
+        paused = !paused;
+        return { ok: true, isPaused: paused };
+      },
+    });
+
+    await h.controller.startRecording('control_center');
+    clock += 4_000;
+
+    const pausedSnap = await h.controller.togglePauseRecording();
+    expect(pausedSnap.state).toBe('Recording');
+    expect(pausedSnap.isPaused).toBe(true);
+    expect(pausedSnap.pausedElapsedMs).toBe(4_000);
+
+    clock += 10_000; // Time spent paused must not inflate elapsed duration
+    const resumedSnap = await h.controller.togglePauseRecording();
+    expect(resumedSnap.state).toBe('Recording');
+    expect(resumedSnap.isPaused).toBe(false);
+    expect(resumedSnap.startedAtMs).toBe(clock - 4_000);
+  });
 });

@@ -145,6 +145,19 @@ final class MukiIosQuickRecordingModule: RCTEventEmitter {
     }
   }
 
+  @objc func togglePauseRecording(
+    _ resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    Task { @MainActor in
+      let ok = await MukiQuickRecordingCoordinator.shared.togglePauseRecording()
+      resolve([
+        "ok": ok,
+        "isPaused": MukiQuickRecordingCoordinator.shared.isPaused,
+      ])
+    }
+  }
+
   @objc func endLiveActivity(
     _ resolve: @escaping RCTPromiseResolveBlock,
     rejecter reject: @escaping RCTPromiseRejectBlock

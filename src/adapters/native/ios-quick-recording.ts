@@ -27,6 +27,10 @@ export interface NativeIosQuickRecordingModuleLike {
     storageUnavailable?: boolean;
     errorMessage?: string;
   }>;
+  togglePauseRecording?(): Promise<{
+    ok?: boolean;
+    isPaused?: boolean;
+  }>;
   endLiveActivity(): Promise<boolean>;
   getPendingReviewRecording(): Promise<PendingQuickRecording | null>;
   discardPendingRecording(id: string): Promise<boolean>;
@@ -80,6 +84,7 @@ function normalizePendingRecording(raw: unknown): PendingQuickRecording | null {
     stoppedAtMs: typeof obj.stoppedAtMs === 'number' ? obj.stoppedAtMs : Date.now(),
     entryPoint: normalizeEntryPoint(obj.entryPoint) ?? 'control_center',
     interruptedReason: typeof obj.interruptedReason === 'string' ? obj.interruptedReason : null,
+    autoSave: Boolean(obj.autoSave) || undefined,
   };
 }
 
@@ -109,6 +114,8 @@ export async function getIosQuickRecordingStatus(
     const raw = await mod.getStatus();
     return {
       isRecording: Boolean(raw?.isRecording),
+      isPaused: Boolean(raw?.isPaused),
+      pausedElapsedMs: typeof raw?.pausedElapsedMs === 'number' ? raw.pausedElapsedMs : 0,
       sessionId: typeof raw?.sessionId === 'string' ? raw.sessionId : null,
       entryPoint: normalizeEntryPoint(raw?.entryPoint),
       startedAtMs: typeof raw?.startedAtMs === 'number' ? raw.startedAtMs : null,
@@ -215,6 +222,24 @@ export async function stopIosQuickRecording(
       recording: null,
       errorMessage: err instanceof Error ? err.message : 'Could not stop iOS quick recording.',
     };
+  }
+}
+
+export async function toggleIosQuickRecordingPause(
+  moduleOverride?: NativeIosQuickRecordingModuleLike | null
+): Promise<{ readonly ok: boolean; readonly isPaused: boolean }> {
+  const mod = moduleOverride !== undefined ? moduleOverride : getNativeModule();
+  if (!mod || typeof mod.togglePauseRecording !== 'function') {
+    return { ok: false, isPaused: false };
+  }
+  try {
+    const res = await mod.togglePauseRecording();
+    return {
+      ok: Boolean(res?.ok),
+      isPaused: Boolean(res?.isPaused),
+    };
+  } catch {
+    return { ok: false, isPaused: false };
   }
 }
 

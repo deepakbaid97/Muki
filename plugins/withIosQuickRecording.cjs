@@ -106,7 +106,7 @@ function withIosQuickRecording(config) {
       existingShortcuts.push({
         UIApplicationShortcutItemType: 'app.muki.assistant.record_thought',
         UIApplicationShortcutItemTitle: 'Record a thought',
-        UIApplicationShortcutItemIconSymbolName: 'mic.fill',
+        UIApplicationShortcutItemIconSymbolName: 'waveform.badge.mic',
         UIApplicationShortcutItemUserInfo: {
           url: 'muki://quick-recording?action=start&source=app',
         },

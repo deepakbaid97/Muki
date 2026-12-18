@@ -48,6 +48,7 @@ export function QuickRecordingReviewModal() {
   const {
     theme,
     quickRecordingSnapshot,
+    togglePauseQuickRecording,
     stopQuickRecording,
     saveQuickRecording,
     discardQuickRecording,
@@ -61,6 +62,8 @@ export function QuickRecordingReviewModal() {
     state,
     pendingRecording,
     startedAtMs,
+    isPaused,
+    pausedElapsedMs,
     permissionDenied,
     liveActivityDisabled,
     storageUnavailable,
@@ -68,12 +71,13 @@ export function QuickRecordingReviewModal() {
     savedMemoryId,
   } = quickRecordingSnapshot;
 
+  // Never block the screen while transcribing/organizing (`Processing`) or auto-saving
+  // a background quick capture — the voice draft is already visible in the feed.
+  const isAutoSaving = Boolean(pendingRecording?.autoSave);
   const isVisible =
     state === 'Recording' ||
     state === 'Stopping' ||
-    state === 'AwaitingReview' ||
-    state === 'Saving' ||
-    state === 'Processing' ||
+    ((state === 'AwaitingReview' || state === 'Saving') && !isAutoSaving) ||
     state === 'Discarding' ||
     (state === 'Failed' &&
       (permissionDenied ||
@@ -89,11 +93,15 @@ export function QuickRecordingReviewModal() {
       setLiveElapsedMs(0);
       return;
     }
+    if (isPaused) {
+      setLiveElapsedMs(Math.max(0, pausedElapsedMs ?? 0));
+      return;
+    }
     const tick = () => setLiveElapsedMs(Math.max(0, Date.now() - startedAtMs));
     tick();
     const id = setInterval(tick, 250);
     return () => clearInterval(id);
-  }, [state, startedAtMs]);
+  }, [state, startedAtMs, isPaused, pausedElapsedMs]);
 
   const audioUri = pendingRecording?.uri ?? null;
   const player = useAudioPlayer(audioUri ? { uri: audioUri } : null);
@@ -122,7 +130,7 @@ export function QuickRecordingReviewModal() {
 
   const c = theme.colors;
   const f = theme.fonts;
-  const busy = state === 'Stopping' || state === 'Saving' || state === 'Processing' || state === 'Discarding';
+  const busy = state === 'Stopping' || state === 'Saving' || state === 'Discarding';
 
   const handleTogglePlayback = () => {
     if (!audioUri) return;
@@ -143,6 +151,13 @@ export function QuickRecordingReviewModal() {
     }
   };
 
+  const handleTogglePause = async () => {
+    if (Platform.OS !== 'web') {
+      Haptics.selectionAsync().catch(() => {});
+    }
+    await togglePauseQuickRecording();
+  };
+
   const handleStopNow = async () => {
     if (Platform.OS !== 'web') {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
@@ -159,9 +174,9 @@ export function QuickRecordingReviewModal() {
     if (Platform.OS !== 'web') {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     }
+    showToast('Saved — transcribing in background');
     const next = await saveQuickRecording();
     if (next.state === 'Completed') {
-      showToast('Recording saved to Muki');
       dismissQuickRecordingTerminalState();
     }
   };
@@ -230,10 +245,29 @@ export function QuickRecordingReviewModal() {
           {/* Active Recording View */}
           {(state === 'Recording' || state === 'Stopping') && (
             <View style={styles.body}>
-              <View style={[styles.statusBadge, { backgroundColor: c.dangerSoft }]}>
-                <View style={[styles.liveDot, { backgroundColor: c.danger }]} />
-                <Text style={[styles.statusBadgeText, { color: c.danger, fontFamily: f.sansBold }]}>
-                  {state === 'Stopping' ? 'STOPPING…' : 'RECORDING THOUGHT'}
+              <View
+                style={[
+                  styles.statusBadge,
+                  { backgroundColor: isPaused ? c.accentSoft : c.dangerSoft },
+                ]}
+              >
+                <View
+                  style={[
+                    styles.liveDot,
+                    { backgroundColor: isPaused ? c.accent : c.danger },
+                  ]}
+                />
+                <Text
+                  style={[
+                    styles.statusBadgeText,
+                    { color: isPaused ? c.accent : c.danger, fontFamily: f.sansBold },
+                  ]}
+                >
+                  {state === 'Stopping'
+                    ? 'STOPPING…'
+                    : isPaused
+                      ? 'RECORDING PAUSED'
+                      : 'MUKI IS LISTENING'}
                 </Text>
               </View>
 
@@ -241,24 +275,55 @@ export function QuickRecordingReviewModal() {
                 {formatDuration(liveElapsedMs)}
               </Text>
               <Text style={[styles.subtitle, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-                Speak naturally. You can choose to save or discard when you stop.
+                {isPaused
+                  ? 'Paused. Tap Resume to continue or Stop to finish.'
+                  : 'Speak naturally. You can pause or stop anytime.'}
               </Text>
 
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Stop recording"
-                disabled={busy}
-                onPress={handleStopNow}
-                style={({ pressed }) => [
-                  styles.primaryBtn,
-                  { backgroundColor: c.danger, opacity: busy || pressed ? 0.8 : 1 },
-                ]}
-              >
-                <Ionicons name="stop" size={18} color="#FFFFFF" />
-                <Text style={[styles.primaryBtnText, { color: '#FFFFFF', fontFamily: f.sansSemiBold }]}>
-                  {state === 'Stopping' ? 'Finishing…' : 'Stop recording'}
-                </Text>
-              </Pressable>
+              <View style={styles.actionRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={isPaused ? 'Resume recording' : 'Pause recording'}
+                  disabled={busy}
+                  onPress={handleTogglePause}
+                  style={({ pressed }) => [
+                    styles.rowBtn,
+                    {
+                      backgroundColor: c.surfaceElevated,
+                      borderColor: c.border,
+                      borderWidth: 1,
+                      opacity: busy || pressed ? 0.8 : 1,
+                    },
+                  ]}
+                >
+                  <Ionicons
+                    name={isPaused ? 'play' : 'pause'}
+                    size={18}
+                    color={c.textPrimary}
+                  />
+                  <Text
+                    style={[styles.primaryBtnText, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}
+                  >
+                    {isPaused ? 'Resume' : 'Pause'}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Stop recording"
+                  disabled={busy}
+                  onPress={handleStopNow}
+                  style={({ pressed }) => [
+                    styles.rowBtn,
+                    { backgroundColor: c.danger, opacity: busy || pressed ? 0.8 : 1 },
+                  ]}
+                >
+                  <Ionicons name="stop" size={18} color="#FFFFFF" />
+                  <Text style={[styles.primaryBtnText, { color: '#FFFFFF', fontFamily: f.sansSemiBold }]}>
+                    {state === 'Stopping' ? 'Finishing…' : 'Stop'}
+                  </Text>
+                </Pressable>
+              </View>
             </View>
           )}
 
@@ -376,7 +441,6 @@ export function QuickRecordingReviewModal() {
           {/* Save or Discard Review View */}
           {(state === 'AwaitingReview' ||
             state === 'Saving' ||
-            state === 'Processing' ||
             state === 'Discarding' ||
             (state === 'Failed' && Boolean(pendingRecording))) && (
             <View style={styles.body}>
@@ -464,7 +528,7 @@ export function QuickRecordingReviewModal() {
                   { backgroundColor: c.accent, opacity: busy || pressed ? 0.8 : 1 },
                 ]}
               >
-                {state === 'Saving' || state === 'Processing' ? (
+                {state === 'Saving' ? (
                   <>
                     <ActivityIndicator size="small" color={c.accentText} />
                     <Text
@@ -473,7 +537,7 @@ export function QuickRecordingReviewModal() {
                         { color: c.accentText, fontFamily: f.sansSemiBold },
                       ]}
                     >
-                      {state === 'Saving' ? 'Saving recording…' : 'Transcribing & organizing…'}
+                      Saving recording…
                     </Text>
                   </>
                 ) : (
@@ -636,6 +700,22 @@ const styles = StyleSheet.create({
     paddingVertical: 15,
     borderRadius: 999,
     marginTop: 4,
+  },
+  actionRow: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 4,
+  },
+  rowBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 15,
+    borderRadius: 999,
   },
   primaryBtnText: {
     fontSize: 15.5,

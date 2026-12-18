@@ -31,18 +31,30 @@ public enum MukiQuickRecordingStoreError: LocalizedError, Equatable {
 public struct MukiRecordingActivityAttributes: ActivityAttributes {
   public struct ContentState: Codable, Hashable {
     public var isRecording: Bool
+    public var isPaused: Bool
     public var startedAt: Date
+    public var pausedElapsedSeconds: Double
+    public var audioLevel: Double
+    public var wavePhase: Int
     public var statusText: String
     public var sessionId: String
 
     public init(
       isRecording: Bool,
+      isPaused: Bool = false,
       startedAt: Date,
+      pausedElapsedSeconds: Double = 0,
+      audioLevel: Double = 0.35,
+      wavePhase: Int = 0,
       statusText: String = "Recording",
       sessionId: String
     ) {
       self.isRecording = isRecording
+      self.isPaused = isPaused
       self.startedAt = startedAt
+      self.pausedElapsedSeconds = pausedElapsedSeconds
+      self.audioLevel = audioLevel
+      self.wavePhase = wavePhase
       self.statusText = statusText
       self.sessionId = sessionId
     }
@@ -69,6 +81,7 @@ public struct MukiPendingReviewMetadata: Codable, Equatable {
   public let stoppedAtMs: Double
   public let entryPoint: String
   public let interruptedReason: String?
+  public let autoSave: Bool?
 
   public init(
     id: String,
@@ -81,7 +94,8 @@ public struct MukiPendingReviewMetadata: Codable, Equatable {
     startedAtMs: Double,
     stoppedAtMs: Double,
     entryPoint: String,
-    interruptedReason: String? = nil
+    interruptedReason: String? = nil,
+    autoSave: Bool? = nil
   ) {
     self.id = id
     self.uri = uri
@@ -94,6 +108,7 @@ public struct MukiPendingReviewMetadata: Codable, Equatable {
     self.stoppedAtMs = stoppedAtMs
     self.entryPoint = entryPoint
     self.interruptedReason = interruptedReason
+    self.autoSave = autoSave
   }
 
   public func toDictionary() -> [String: Any] {
@@ -110,6 +125,9 @@ public struct MukiPendingReviewMetadata: Codable, Equatable {
     ]
     if let reason = interruptedReason {
       dict["interruptedReason"] = reason
+    }
+    if let autoSave {
+      dict["autoSave"] = autoSave
     }
     return dict
   }
