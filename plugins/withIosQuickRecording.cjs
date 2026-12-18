@@ -187,7 +187,9 @@ function withIosQuickRecording(config) {
     const mainTargetUuid = mainTarget?.uuid;
     const mainGroupKey = xcodeProject.getFirstProject().firstProject.mainGroup;
 
-    // 4a. Add main app Swift/ObjC source files to main target
+    // 4a. Add main app Swift/ObjC source files to main target.
+    // Place the QuickRecording group directly under mainGroup (`ios/`) with path `<appName>/QuickRecording`
+    // and add each file by basename so Xcode resolves `ios/<appName>/QuickRecording/<file>` without doubling.
     let appQuickGroupKey = xcodeProject.findPBXGroupKey({ name: 'QuickRecording' });
     if (!appQuickGroupKey) {
       const created = xcodeProject.addPbxGroup(
@@ -196,15 +198,18 @@ function withIosQuickRecording(config) {
         `${appName}/QuickRecording`
       );
       appQuickGroupKey = created.uuid;
-      const appGroupKey = xcodeProject.findPBXGroupKey({ name: appName }) || mainGroupKey;
-      xcodeProject.addToPbxGroup(appQuickGroupKey, appGroupKey);
+      xcodeProject.addToPbxGroup(appQuickGroupKey, mainGroupKey);
     }
 
+    const appQuickGroup = xcodeProject.getPBXGroupByKey(appQuickGroupKey);
+    const existingAppQuickFiles = new Set(
+      (appQuickGroup?.children || []).map((c) => c && c.comment)
+    );
+
     for (const file of MAIN_APP_SOURCE_FILES) {
-      const relPath = `${appName}/QuickRecording/${file.name}`;
-      if (!xcodeProject.hasFile(relPath)) {
+      if (!existingAppQuickFiles.has(file.name)) {
         xcodeProject.addSourceFile(
-          relPath,
+          file.name,
           { target: mainTargetUuid },
           appQuickGroupKey
         );
