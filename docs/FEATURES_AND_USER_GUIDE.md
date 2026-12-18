@@ -29,8 +29,8 @@ When you open Muki for the first time, a calm 5-step onboarding guides you throu
 
 1. **Welcome:** Introduces Muki's offline-first, no-account privacy promise.
 2. **How Muki Organizes:** Shows how a single spoken sentence automatically turns into structured tasks, reminders, people, and memories.
-3. **Offline Engine Setup:** Detects your phone's RAM and recommends the best offline speech & search setup for your device (0 MB built-in dictation by default, or optional Whisper / Smart Search downloads).
-4. **Permissions:** Prompts only for what you choose to enable—Microphone, Speech Recognition, Notifications, and (on Android) optional Floating Voice Badge.
+3. **Offline Intelligence Pack:** Detects your device's RAM and available storage, then lets you download and activate the recommended offline pack (Speech + Smart Search + On-Device AI) in a single tap with live progress and reliable resume/retry. On iPhones with ≥ 6 GB RAM and ≥ 5 GB free storage, Muki automatically recommends the **High-Accuracy Pack** (Whisper Small + Multilingual E5 Small + Qwen 2.5 1.5B).
+4. **Permissions:** On Android, prompts for Microphone, Speech Recognition, Notifications, and optional Floating Voice Badge. On iOS, microphone permission is **optional during onboarding**—you can complete setup immediately and grant microphone access the first time you record, with clear guidance to iOS Settings if previously denied.
 5. **First Thought:** Capture your very first real voice/text thought and immediately preview what Muki extracted, or tap **Try with sample thoughts** to explore Muki with realistic demo data.
 
 > **Tip:** You can replay the onboarding anytime from **Settings (Shield icon) → About → Replay Welcome Intro**, or toggle **Sample Memories** on/off whenever you want to explore with demo notes without mixing them into your real data.
@@ -66,6 +66,25 @@ The floating **Mic Orb** at the bottom-right corner is available from every tab:
 3. **App Icon Long-Press Shortcuts:**
    - Long-press the Muki app icon on your Android home screen to jump straight into **Voice thought** or **Type note**.
 
+### iOS Quick Recording *(iOS Standalone App)*
+Because iOS does not allow floating overlays over other apps, Muki provides a native iOS quick-capture suite powered by WidgetKit Controls, Live Activities, and App Intents:
+1. **Control Center & Lock Screen Control (`iOS 18+`):**
+   - Add **Record a thought** to your iPhone Control Center (or Lock Screen Controls).
+   - Tapping it starts native background audio recording directly over whatever app you are using (powered by Apple's `AudioRecordingIntent`), without pulling you out of your current app.
+   - Prevents duplicate recording sessions automatically and requires Live Activities to be enabled so recording status is always visible.
+2. **Dynamic Island & Lock Screen Live Activity (`iOS 16.1+`):**
+   - Automatically appears whenever a quick recording starts:
+     - **Compact Dynamic Island:** Red recording indicator + live elapsed timer.
+     - **Expanded Dynamic Island & Lock Screen:** Recording status, elapsed duration, and a 1-tap **Stop recording** button.
+   - Stays strictly synchronized with the native recorder; if recording is interrupted (e.g., incoming phone call) or Live Activity startup fails, recording stops and cleans up safely.
+3. **Lock Screen Widget (`iOS 16+`) & Action Button / Shortcuts (`iOS 16.4+`):**
+   - Add Muki's circular **Record a thought** Lock Screen widget, or assign the **Record a thought** App Shortcut to your iPhone's **Action Button** (opens Muki straight into recording; on iOS 18+ you can also assign the Control directly for background capture).
+4. **Home Screen Quick Actions:**
+   - Long-press the Muki app icon on your iPhone home screen to jump straight into **Record a thought** or **Type a note**.
+5. **Save or Discard Review Sheet & Crash Recovery:**
+   - Stopping a quick recording opens a native-feeling **Review Sheet** showing recording duration, audio playback controls, **Save recording** (moves audio into Muki's permanent vault and runs the full transcription + intent pipeline), and **Discard** (deletes the temporary file cleanly).
+   - Pending recordings are stored in Muki's shared App Group container (`group.app.muki.assistant`). If Muki is closed, interrupted, or crashes before you decide, the recording is preserved and presented for review the next time you open Muki.
+
 ---
 
 ## 3. Automatic Organization & Memory Types
@@ -89,7 +108,9 @@ Whenever you save a voice or text thought, Muki's offline NLU engine automatical
 - **Create & Merge:** Saying *"Add milk and eggs to my grocery list"* (or *"Put chargers on my packing list"*) creates a **Living List** with an interactive checklist widget—and subsequent additions like *"Add coffee to my grocery list"* merge cleanly into that same list with deduplication.
 - **Voice Check-Off & Removal:** Say *"Bought milk"*, *"Got milk and bread"*, *"Check off milk on my grocery list"*, or *"Remove eggs from my grocery list"* via the Mic Orb to update your active list hands-free.
 
-### Dialect-Resilient & Entity-Aware Extraction
+### Structured Multi-Intent Engine & Strict Grounding
+- **Multi-Intent Fusion:** Combines Muki's fast deterministic NLU with structured JSON LLM extraction (with automatic fallback to JSON-object mode + schema validation when a cloud provider doesn't support strict JSON Schema) so a single thought can cleanly produce multiple tasks, reminders, and checklists without duplicates.
+- **Anti-Hallucination Grounding:** Every LLM-extracted task, reminder, and entity is verified against the actual transcript using token-level grounding (blocking action-verb-only matches or invented names/items).
 - **Locale-Agnostic Time & Self-Correction Parsing:** Understands both colon and dot time formats (`4:15 am`, `4.15 am`, `6.30 p.m.`, `at 16.00`) and resolves mid-sentence spoken corrections (*"at 5 pm, actually no at 7.30 pm"*).
 - **Clean Task Decomposition:** Filters out framing preambles (*"I have two tasks I need to track"*), distinguishes past meeting recaps with follow-up directives (*"I had a meeting with Karl and he told me to..."*) from upcoming events, and uses entity-aware deduplication so separate tasks for different people are never merged together.
 
@@ -129,6 +150,7 @@ Muki intentionally uses **only 3 calm tabs** so your home screen never feels lik
 - **Top Priority Hero Card:** Surfaces **one single dominant focus task** (highlighted with an `OVERDUE`, `ROUTINE · ↻`, or `TOP PRIORITY` badge), with a one-tap **Done** button (recurring items automatically schedule their next occurrence).
 - **Up Next:** Displays up to **3 scannable upcoming reminders or tasks** (with `↻` repeat badges for routines)—never an overwhelming wall of checkboxes.
 - **Quiet Review Pill:** Appears only when something needs your attention (e.g., *"1 link to review"*, *"2 names to confirm"*, *"1 recording to process"*, or *"1 reminder to confirm"*). Tap it to open the **Quick Review Sheet**.
+- **In-App Update Banner:** Quietly checks on launch whether a newer Muki release is available and displays a dismissible update banner with a 1-tap link to Google Play or TestFlight / App Store.
 
 ### 2. `Vault` — Search, Ask & Browse Everything
 - **Unified Ask + Search Bar:** Type keywords to filter instantly, ask a natural question to get a grounded answer, or tap the **microphone icon inside the search bar** for **Hands-Free Voice Search**.
@@ -207,7 +229,9 @@ Tap the **Shield icon** at the top-right of any screen to open **Privacy & Prefe
 ### General
 - **Appearance:** `System` / `Light` / `Dark` warm paper-and-ink theme.
 - **Floating Voice Badge** *(Android)*: Toggle the floating mascot capture orb and manage overlay/mic permissions.
+- **Quick Recording Setup** *(iOS)*: Guided setup card showing how to add **Record a thought** to Control Center (`iOS 18+`), Lock Screen, and the iPhone Action Button, plus quick access to review any pending recording.
 - **Sample Memories:** Toggle demo memories on or off anytime.
+- **App Updates (About):** Displays your current version and lets you manually **Check for updates** anytime.
 
 ### Intelligence → Voice Transcription
 - **Phone Built-in (Default · 0 MB):** Instant live on-device dictation that **fails closed** if your device does not support strict offline OS speech recognition (never silently falls back to cloud OS speech; includes a button on Android to verify/download the offline English pack). Even when live offline dictation is unavailable, local audio recording still works seamlessly with On-Device Whisper.
@@ -264,7 +288,12 @@ When enabled, you can experiment with:
 | Portable ZIP Backup/Restore (with Audio) & Legacy JSON Import | Yes | Yes | File download / import |
 | Zero-Trace Data Wipe | Yes | Yes | Local wipe |
 | **Floating Voice Badge** | **Yes** | No *(Android-only)* | No |
-| **Quick Settings Tiles & App Icon Shortcuts** | **Yes** | No *(Android-only)* | No |
+| **Android Quick Settings Tiles** | **Yes** | No *(Android-only)* | No |
+| **iOS Control Center & Lock Screen Controls (`iOS 18+`)** | No *(iOS-only)* | **Yes** *(background capture + Live Activity)* | No |
+| **Dynamic Island & Lock Screen Live Activity (`iOS 16.1+`)** | No *(iOS-only)* | **Yes** | No |
+| **iOS Lock Screen Widget (`iOS 16+`) & Action Button Shortcut (`iOS 16.4+`)** | No *(iOS-only)* | **Yes** | No |
+| **App Icon Long-Press Quick Actions** | **Yes** | **Yes** | No |
+| **In-App Update Notifications** | **Yes** | **Yes** | No |
 
 ### Extensible Widget Roadmap (Future Plugins)
 Because the micro-widget system uses a pluggable detector + renderer registry (`src/core/widgets/` & `src/ui/widgets/`), additional everyday widgets can be added without modifying screen boilerplate based on user feedback—such as **Quick-Copy Fact Pins** (parking spot, lock codes, Wi-Fi), **IOU / Money Trackers**, and **Health / Symptom Logs**.
