@@ -277,6 +277,12 @@ export interface PrivacySettings {
   readonly showDemoData: boolean;
   /** Tracks whether first-run onboarding has been completed or skipped */
   readonly hasCompletedOnboarding: boolean;
+  /** Allows privacy-preserving read-only app update checks (zero user data sent) */
+  readonly autoCheckUpdates?: boolean;
+  /** Latest remote version explicitly dismissed by the user so banners don't nag */
+  readonly dismissedUpdateVersion?: string | null;
+  /** Last app version the user has acknowledged in-app (drives 100% offline What's New card) */
+  readonly lastSeenAppVersion?: string | null;
   /** Optional isolated experimental AI Labs settings (never stores secrets/API keys) */
   readonly aiLabs?: import('../../features/ai-labs/types').AiLabsConfig;
 }
@@ -291,6 +297,9 @@ export const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = {
   themePreference: 'system',
   showDemoData: false,
   hasCompletedOnboarding: false,
+  autoCheckUpdates: true,
+  dismissedUpdateVersion: null,
+  lastSeenAppVersion: null,
 };
 
 export interface ExtractedTaskDraft {

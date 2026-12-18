@@ -125,7 +125,11 @@ export function PermissionsStep({
       } else {
         setMicStatus(perm.canAskAgain === false ? 'denied' : 'undetermined');
         onMicGrantedChange?.(false);
-        showToast('Microphone permission is required to continue');
+        showToast(
+          Platform.OS === 'ios'
+            ? 'You can allow Microphone anytime when you record, or in iOS Settings'
+            : 'Microphone permission is required to continue'
+        );
       }
     } catch {
       showToast('Could not request microphone access');
@@ -196,6 +200,7 @@ export function PermissionsStep({
 
   const c = theme.colors;
   const f = theme.fonts;
+  const isIos = Platform.OS === 'ios';
   const micDenied = micStatus === 'denied';
   const overlaySupportedAndroid = Platform.OS === 'android' && overlayState.supported;
   const overlayRunning = overlaySupportedAndroid && overlayState.running;
@@ -207,8 +212,9 @@ export function PermissionsStep({
           Capture the moment{'\n'}it arrives.
         </Text>
         <Text style={[shared.subtitleLeft, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-          Allow microphone access so Muki can hear your thoughts. Reminders and the floating badge
-          are optional.
+          {isIos
+            ? 'Microphone access is requested when you first record. Reminders and quick shortcuts are optional.'
+            : 'Allow microphone access so Muki can hear your thoughts. Reminders and the floating badge are optional.'}
         </Text>
       </View>
 
@@ -260,7 +266,7 @@ export function PermissionsStep({
                     },
                   ]}
                 >
-                  {micDenied ? 'NOT ALLOWED' : 'REQUIRED'}
+                  {micDenied ? 'NOT ALLOWED' : isIos ? 'WHEN RECORDING' : 'REQUIRED'}
                 </Text>
               </View>
             </View>
@@ -270,8 +276,9 @@ export function PermissionsStep({
                 <Text
                   style={[shared.bodyDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}
                 >
-                  Microphone permission is required to continue voice setup. Enable microphone
-                  access for Muki in Settings, then return here.
+                  {isIos
+                    ? 'Microphone access is off in iOS Settings. Enable it there anytime to record voice thoughts — typing always works.'
+                    : 'Microphone permission is required to continue voice setup. Enable microphone access for Muki in Settings, then return here.'}
                 </Text>
                 <View style={styles.recoveryActions}>
                   <Pressable
@@ -409,93 +416,136 @@ export function PermissionsStep({
         </View>
       </View>
 
-      {/* Card 3: Floating Voice Badge — ANDROID (Strictly optional) */}
-      <View
-        style={[
-          styles.permCard,
-          CARD_SHADOW,
-          {
-            backgroundColor: c.surface,
-            borderColor: overlayRunning ? c.accent : c.border,
-          },
-        ]}
-      >
-        <View style={styles.cardRow}>
-          <View
-            style={[
-              shared.iconCircle,
-              { backgroundColor: overlayRunning ? c.accentSoft : c.terracottaSoft },
-            ]}
-          >
-            <Ionicons
-              name="layers-outline"
-              size={20}
-              color={overlayRunning ? c.accent : c.terracotta}
-            />
-          </View>
-          <View style={styles.cardBody}>
-            <View style={shared.cardHeaderInline}>
-              <Text style={[shared.rowTitle, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
-                Floating Voice Badge
-              </Text>
-              <View
-                style={[
-                  shared.microBadge,
-                  { backgroundColor: overlayRunning ? c.successSoft : c.terracottaSoft },
-                ]}
-              >
-                <Text
-                  style={[
-                    shared.microBadgeText,
-                    {
-                      color: overlayRunning ? c.success : c.terracotta,
-                      fontFamily: f.sansBold,
-                    },
-                  ]}
-                >
-                  {overlayRunning ? 'ON' : 'ANDROID'}
-                </Text>
-              </View>
+      {/* Card 3: Quick Capture — iOS Control Center & Action Button OR Android Floating Badge */}
+      {isIos ? (
+        <View
+          style={[
+            styles.permCard,
+            CARD_SHADOW,
+            { backgroundColor: c.surface, borderColor: c.border },
+          ]}
+        >
+          <View style={styles.cardRow}>
+            <View style={[shared.iconCircle, { backgroundColor: c.accentSoft }]}>
+              <Ionicons name="mic-circle-outline" size={20} color={c.accent} />
             </View>
-            <Text style={[shared.bodyDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
-              Record from anywhere using a floating shortcut. Also accessible through Quick
-              Settings.
-            </Text>
-            {!overlayRunning && (
+            <View style={styles.cardBody}>
+              <View style={shared.cardHeaderInline}>
+                <Text style={[shared.rowTitle, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
+                  Control Center &amp; Action Button
+                </Text>
+                <View style={[shared.microBadge, { backgroundColor: c.surfaceElevated }]}>
+                  <Text
+                    style={[
+                      shared.microBadgeText,
+                      { color: c.textSecondary, fontFamily: f.sansBold },
+                    ]}
+                  >
+                    OPTIONAL
+                  </Text>
+                </View>
+              </View>
+              <Text style={[shared.bodyDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+                On iOS 18+, start background recording from Control Center, Lock Screen controls, or
+                the Action Button with Dynamic Island. On iOS 16–17, the Lock Screen widget and
+                Siri shortcut open Muki straight into recording.
+              </Text>
               <Text
                 style={[styles.optionalNote, { color: c.textMuted, fontFamily: f.sansRegular }]}
               >
-                {overlaySupportedAndroid
-                  ? 'Optional — enable now or anytime in Settings.'
-                  : 'Optional on Android — enable anytime in Settings.'}
+                No setup needed now — discover the 2-step guide anytime in Settings.
               </Text>
+            </View>
+          </View>
+        </View>
+      ) : (
+        <View
+          style={[
+            styles.permCard,
+            CARD_SHADOW,
+            {
+              backgroundColor: c.surface,
+              borderColor: overlayRunning ? c.accent : c.border,
+            },
+          ]}
+        >
+          <View style={styles.cardRow}>
+            <View
+              style={[
+                shared.iconCircle,
+                { backgroundColor: overlayRunning ? c.accentSoft : c.terracottaSoft },
+              ]}
+            >
+              <Ionicons
+                name="layers-outline"
+                size={20}
+                color={overlayRunning ? c.accent : c.terracotta}
+              />
+            </View>
+            <View style={styles.cardBody}>
+              <View style={shared.cardHeaderInline}>
+                <Text style={[shared.rowTitle, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
+                  Floating Voice Badge
+                </Text>
+                <View
+                  style={[
+                    shared.microBadge,
+                    { backgroundColor: overlayRunning ? c.successSoft : c.terracottaSoft },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      shared.microBadgeText,
+                      {
+                        color: overlayRunning ? c.success : c.terracotta,
+                        fontFamily: f.sansBold,
+                      },
+                    ]}
+                  >
+                    {overlayRunning ? 'ON' : 'ANDROID'}
+                  </Text>
+                </View>
+              </View>
+              <Text style={[shared.bodyDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+                Record from anywhere using a floating shortcut. Also accessible through Quick
+                Settings.
+              </Text>
+              {!overlayRunning && (
+                <Text
+                  style={[styles.optionalNote, { color: c.textMuted, fontFamily: f.sansRegular }]}
+                >
+                  {overlaySupportedAndroid
+                    ? 'Optional — enable now or anytime in Settings.'
+                    : 'Optional on Android — enable anytime in Settings.'}
+                </Text>
+              )}
+            </View>
+            {overlaySupportedAndroid && (
+              <Switch
+                value={overlayRunning}
+                disabled={overlayBusy}
+                onValueChange={handleToggleFloatingOverlay}
+                trackColor={{ false: c.borderStrong, true: c.accent }}
+                accessibilityLabel="Enable Floating Voice Badge"
+              />
             )}
           </View>
-          {overlaySupportedAndroid && (
-            <Switch
-              value={overlayRunning}
-              disabled={overlayBusy}
-              onValueChange={handleToggleFloatingOverlay}
-              trackColor={{ false: c.borderStrong, true: c.accent }}
-              accessibilityLabel="Enable Floating Voice Badge"
-            />
+
+          {overlayRunning && (
+            <View
+              style={[
+                styles.overlayActiveBar,
+                { borderTopColor: c.border },
+              ]}
+            >
+              <Ionicons name="checkmark-circle-outline" size={15} color={c.success} />
+              <Text style={[styles.overlayActiveText, { color: c.success, fontFamily: f.sansMedium }]}>
+                Overlay active · Turn off anytime in Settings
+              </Text>
+            </View>
           )}
         </View>
-
-        {overlayRunning && (
-          <View
-            style={[
-              styles.overlayActiveBar,
-              { borderTopColor: c.border },
-            ]}
-          >
-            <Ionicons name="checkmark-circle-outline" size={15} color={c.success} />
-            <Text style={[styles.overlayActiveText, { color: c.success, fontFamily: f.sansMedium }]}>
-              Overlay active · Turn off anytime in Settings
-            </Text>
-          </View>
-        )}
-      </View>
+      )}
 
       <Text style={[styles.helperFootnote, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
         {micDenied

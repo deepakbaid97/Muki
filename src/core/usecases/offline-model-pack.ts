@@ -1,5 +1,6 @@
 import { AiLabsConfig, DEFAULT_AI_LABS_CONFIG } from '../../features/ai-labs/types';
-import type { PrivacySettings } from '../domain/types';
+import type { PrivacySettings, WhisperModelId } from '../domain/types';
+import type { ActiveSemanticModelId } from '../ports/interfaces';
 import type {
   LocalModelRecommendation,
   RecommendedLlmModelId,
@@ -58,8 +59,21 @@ export interface BuildOfflinePackPlanInput {
   readonly embeddingSizeMb?: number;
 }
 
+export function getWhisperSizeMb(modelId: WhisperModelId): number {
+  if (modelId === 'small') return 190;
+  if (modelId === 'tiny.en') return 32;
+  return 60;
+}
+
+export function getEmbeddingSizeMb(modelId: ActiveSemanticModelId): number {
+  if (modelId === 'multilingual-e5-small') return 126;
+  return 35;
+}
+
 export function getLlmSizeMb(modelId: RecommendedLlmModelId): number {
-  return modelId === 'gemma3-1b' ? 720 : 395;
+  if (modelId === 'qwen2.5-1.5b') return 985;
+  if (modelId === 'gemma3-1b') return 720;
+  return 395;
 }
 
 /**
@@ -68,17 +82,22 @@ export function getLlmSizeMb(modelId: RecommendedLlmModelId): number {
  */
 export function buildOfflinePackPlan(input: BuildOfflinePackPlanInput): OfflinePackPlan {
   const items: OfflinePackItem[] = [];
-  const whisperMb = input.whisperSizeMb ?? 60;
-  const embeddingMb = input.embeddingSizeMb ?? 35;
+  const whisperId = input.recommendation.recommendedWhisperId;
+  const embeddingId = input.recommendation.recommendedEmbeddingId;
+  const whisperMb = input.whisperSizeMb ?? getWhisperSizeMb(whisperId);
+  const embeddingMb = input.embeddingSizeMb ?? getEmbeddingSizeMb(embeddingId);
 
   if (input.nativeSupport.whisper && input.recommendation.canDownloadWhisper) {
     items.push({
       id: 'whisper',
       label: 'Voice Transcription',
-      detail: 'Whisper Base · accurate offline speech',
+      detail:
+        whisperId === 'small'
+          ? 'Whisper Small · highest accuracy offline speech'
+          : 'Whisper Base · accurate offline speech',
       sizeMb: whisperMb,
       sizeLabel: `~${whisperMb} MB`,
-      modelId: 'base',
+      modelId: whisperId,
       alreadyDownloaded: input.downloaded.whisper,
     });
   }
@@ -87,10 +106,13 @@ export function buildOfflinePackPlan(input: BuildOfflinePackPlanInput): OfflineP
     items.push({
       id: 'embedding',
       label: 'Smart Offline Search',
-      detail: 'Find memories by meaning, not just keywords',
+      detail:
+        embeddingId === 'multilingual-e5-small'
+          ? 'Multilingual E5 · high-accuracy semantic recall'
+          : 'Find memories by meaning, not just keywords',
       sizeMb: embeddingMb,
       sizeLabel: `~${embeddingMb} MB`,
-      modelId: 'bge-small-en',
+      modelId: embeddingId,
       alreadyDownloaded: input.downloaded.embedding,
     });
   }
@@ -126,6 +148,7 @@ export function buildOfflinePackPlan(input: BuildOfflinePackPlanInput): OfflineP
 export interface OnboardingGateInput {
   readonly stepId: OnboardingStepId;
   readonly isWeb: boolean;
+  readonly platform?: 'ios' | 'android' | 'web';
   readonly micGranted: boolean;
   readonly packStartedOrCompleted: boolean;
   readonly packAvailable: boolean;
@@ -144,7 +167,9 @@ export interface OnboardingGateResult {
  */
 export function evaluateOnboardingStepGate(input: OnboardingGateInput): OnboardingGateResult {
   if (input.stepId === 'permissions') {
-    if (input.isWeb || input.micGranted) {
+    // On iOS, microphone permission is strictly requested just-in-time on first recording
+    // rather than blocking initial onboarding.
+    if (input.isWeb || input.platform === 'ios' || input.micGranted) {
       return { canContinue: true, hint: null };
     }
     return {
@@ -389,11 +414,11 @@ export class OfflineModelPackController {
     if (item.id === 'whisper') {
       await this.deps.updateSettings({
         voiceEngine: 'whisper-on-device',
-        whisperModelId: 'base',
+        whisperModelId: item.modelId as WhisperModelId,
       });
     } else if (item.id === 'embedding') {
       await this.deps.updateSettings({
-        semanticSearchModelId: 'bge-small-en',
+        semanticSearchModelId: item.modelId as ActiveSemanticModelId,
       });
       this.deps.onBackfillSemanticIndex?.();
     } else if (item.id === 'llm') {

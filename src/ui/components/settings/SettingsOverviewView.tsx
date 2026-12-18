@@ -25,6 +25,7 @@ import {
 } from '../../../adapters/native/whisper-on-device';
 import { APP_VERSION, PRIVACY_POLICY_URL, SUPPORT_URL } from '../../../core/domain/app-meta';
 import { PrivacySettings } from '../../../core/domain/types';
+import { AppUpdateSnapshot } from '../../../core/usecases/app-update-checker';
 import { MukiService } from '../../../core/usecases/muki-service';
 import { ON_DEVICE_LLM_MODELS, eraseAllAiLabsTraces } from '../../../features/ai-labs';
 import { MukiTheme } from '../../theme/tokens';
@@ -52,6 +53,9 @@ interface SettingsOverviewViewProps {
   readonly privacySettings: PrivacySettings;
   readonly overlayState: FloatingOverlayState;
   readonly refreshOverlayState: () => Promise<FloatingOverlayState>;
+  readonly appUpdateSnapshot: AppUpdateSnapshot;
+  readonly onCheckForAppUpdate: (options?: { readonly force?: boolean }) => Promise<AppUpdateSnapshot>;
+  readonly onOpenAppUpdateStore: () => Promise<void>;
   readonly onUpdateSettings: (patch: Partial<PrivacySettings>) => Promise<void>;
   readonly onNavigate: (route: Exclude<SettingsSubRoute, 'overview'>) => void;
   readonly onReplayOnboarding: () => void;
@@ -65,6 +69,9 @@ export function SettingsOverviewView({
   privacySettings,
   overlayState,
   refreshOverlayState,
+  appUpdateSnapshot,
+  onCheckForAppUpdate,
+  onOpenAppUpdateStore,
   onUpdateSettings,
   onNavigate,
   onReplayOnboarding,
@@ -72,6 +79,7 @@ export function SettingsOverviewView({
   showToast,
 }: SettingsOverviewViewProps) {
   const [overlayBusy, setOverlayBusy] = useState(false);
+  const [iosQuickGuideOpen, setIosQuickGuideOpen] = useState(false);
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [wipeBusy, setWipeBusy] = useState(false);
   const pendingOverlayAutoStartRef = useRef(false);
@@ -98,7 +106,32 @@ export function SettingsOverviewView({
       }
     });
 
-    return () => sub.remove();
+    const handleManualUpdateCheck = async () => {
+    if (appUpdateSnapshot.update) {
+      await onOpenAppUpdateStore();
+      return;
+    }
+    if (Platform.OS === 'web') {
+      showToast(`Muki v${APP_VERSION} is up to date`);
+      return;
+    }
+    const snap = await onCheckForAppUpdate({ force: true });
+    if (snap.status === 'update_available' && snap.update) {
+      showToast(`Muki v${snap.update.latestVersion} is available — tap again to update`);
+    } else if (snap.status === 'up_to_date') {
+      showToast(`Muki v${APP_VERSION} is up to date`);
+    } else {
+      showToast(snap.errorMessage ?? 'Could not check for updates right now');
+    }
+  };
+
+  const updateRowValue = appUpdateSnapshot.update
+    ? `v${appUpdateSnapshot.update.latestVersion} available`
+    : appUpdateSnapshot.status === 'checking'
+      ? 'Checking…'
+      : `v${APP_VERSION}`;
+
+  return () => sub.remove();
   }, [refreshOverlayState, showToast]);
 
   const handleToggleFloatingOverlay = async (enable: boolean) => {
@@ -267,6 +300,31 @@ export function SettingsOverviewView({
       ? 'Active over apps'
       : 'Android';
 
+  const handleManualUpdateCheck = async () => {
+    if (appUpdateSnapshot.update) {
+      await onOpenAppUpdateStore();
+      return;
+    }
+    if (Platform.OS === 'web') {
+      showToast(`Muki v${APP_VERSION} is up to date`);
+      return;
+    }
+    const snap = await onCheckForAppUpdate({ force: true });
+    if (snap.status === 'update_available' && snap.update) {
+      showToast(`Muki v${snap.update.latestVersion} is available — tap again to update`);
+    } else if (snap.status === 'up_to_date') {
+      showToast(`Muki v${APP_VERSION} is up to date`);
+    } else {
+      showToast(snap.errorMessage ?? 'Could not check for updates right now');
+    }
+  };
+
+  const updateRowValue = appUpdateSnapshot.update
+    ? `v${appUpdateSnapshot.update.latestVersion} available`
+    : appUpdateSnapshot.status === 'checking'
+      ? 'Checking…'
+      : `v${APP_VERSION}`;
+
   return (
     <View style={styles.container}>
       {/* Single-line Calm Privacy Status Strip */}
@@ -355,6 +413,54 @@ export function SettingsOverviewView({
                     </Text>
                   </Pressable>
                 )}
+              </View>
+            )}
+          </View>
+        )}
+
+        {Platform.OS === 'ios' && (
+          <View>
+            <SettingsRow
+              theme={theme}
+              icon="mic-circle-outline"
+              label="Quick Capture Shortcuts"
+              subtitle="Control Center, Lock Screen & Action Button"
+              value={iosQuickGuideOpen ? 'Hide' : 'Setup'}
+              chevron="forward"
+              onPress={() => setIosQuickGuideOpen((prev) => !prev)}
+            />
+            {iosQuickGuideOpen && (
+              <View
+                style={[
+                  styles.iosGuideBox,
+                  { backgroundColor: c.surfaceElevated, borderTopColor: c.border },
+                ]}
+              >
+                <Text style={[styles.iosGuideLine, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
+                  1. Control Center &amp; Lock Screen Controls (iOS 18+)
+                </Text>
+                <Text style={[styles.iosGuideDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+                  Swipe down Control Center (or edit your Lock Screen buttons), tap +, and pick
+                  &ldquo;Record a thought&rdquo; under Muki. Starts recording in the background
+                  over other apps with Dynamic Island controls (requires Live Activities enabled).
+                </Text>
+
+                <Text style={[styles.iosGuideLine, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
+                  2. Action Button (iPhone 15 Pro &amp; newer)
+                </Text>
+                <Text style={[styles.iosGuideDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+                  On iOS 18+, go to iOS Settings → Action Button → Controls → Muki → &ldquo;Record
+                  a thought&rdquo; for background recording. On iOS 16–17 (or via Siri/Shortcuts),
+                  the &ldquo;Record a thought&rdquo; shortcut opens Muki straight into recording.
+                </Text>
+
+                <Text style={[styles.iosGuideLine, { color: c.textPrimary, fontFamily: f.sansSemiBold }]}>
+                  3. Lock Screen Widget (iOS 16+) &amp; Review Flow
+                </Text>
+                <Text style={[styles.iosGuideDesc, { color: c.textSecondary, fontFamily: f.sansRegular }]}>
+                  On earlier iOS versions, add Muki&apos;s circular Lock Screen widget to open Muki
+                  directly into voice recording. Tap Stop anytime to choose Save or Discard.
+                </Text>
               </View>
             )}
           </View>
@@ -478,6 +584,39 @@ export function SettingsOverviewView({
       <SettingsSection theme={theme} title="ABOUT">
         <SettingsRow
           theme={theme}
+          icon="arrow-up-circle-outline"
+          label={appUpdateSnapshot.update ? 'Update Available' : 'Check for Updates'}
+          subtitle={
+            appUpdateSnapshot.update
+              ? Platform.OS === 'ios'
+                ? 'Tap to open App Store / TestFlight'
+                : 'Tap to open Google Play'
+              : 'Read-only version check · zero user data sent'
+          }
+          value={updateRowValue}
+          chevron={appUpdateSnapshot.update ? 'external' : 'forward'}
+          onPress={() => {
+            handleManualUpdateCheck().catch(() => {});
+          }}
+        />
+        {Platform.OS !== 'web' && (
+          <SettingsRow
+            theme={theme}
+            label="Automatic Update Checks"
+            subtitle="Quietly checks every 12h when online"
+            rightElement={
+              <Switch
+                value={privacySettings.autoCheckUpdates !== false}
+                onValueChange={(autoCheckUpdates) => {
+                  onUpdateSettings({ autoCheckUpdates }).catch(() => {});
+                }}
+                trackColor={{ false: c.borderStrong, true: c.accent }}
+              />
+            }
+          />
+        )}
+        <SettingsRow
+          theme={theme}
           label="Replay Welcome Intro"
           chevron="forward"
           onPress={onReplayOnboarding}
@@ -550,6 +689,20 @@ const styles = StyleSheet.create({
   },
   miniActionText: {
     fontSize: 12,
+  },
+  iosGuideBox: {
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    gap: 6,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  iosGuideLine: {
+    fontSize: 13,
+    marginTop: 4,
+  },
+  iosGuideDesc: {
+    fontSize: 12.5,
+    lineHeight: 18,
   },
   wipeConfirmBox: {
     padding: 16,

@@ -59,7 +59,7 @@ export async function exportPortableBackupStream<T>(
       combined.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    file.write(combined);
+    await file.write(combined);
   }
 
   try {

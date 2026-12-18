@@ -47,6 +47,7 @@ export function getDeviceCapabilities(): DeviceCapabilitySnapshot {
   }
 
   return {
+    platform: Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'web',
     totalRamBytes,
     availableDiskBytes,
   };

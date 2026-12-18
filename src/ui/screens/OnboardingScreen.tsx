@@ -84,9 +84,13 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
       .catch(() => {});
   }, []);
 
+  const onboardingPlatform =
+    Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'web';
+
   const stepGate = evaluateOnboardingStepGate({
     stepId: snapshot.stepId,
     isWeb: Platform.OS === 'web',
+    platform: onboardingPlatform,
     micGranted,
     packStartedOrCompleted: packSnapshot.started || packSnapshot.state === 'completed',
     packAvailable: packPlan.items.length > 0,
@@ -159,6 +163,7 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps) {
           const gate = evaluateOnboardingStepGate({
             stepId: ONBOARDING_STEPS[step]!,
             isWeb: Platform.OS === 'web',
+            platform: onboardingPlatform,
             micGranted,
             packStartedOrCompleted:
               packSnapshot.started || packSnapshot.state === 'completed',
