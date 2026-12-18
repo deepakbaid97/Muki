@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "latestVersion": "1.1.0",
+  "android": {
+    "latestVersion": "1.1.0",
+    "storeUrl": "https://play.google.com/store/apps/details?id=app.muki.assistant"
+  },
+  "ios": {
+    "latestVersion": "1.1.0",
+    "storeUrl": "https://apps.apple.com/app/id6848295208"
+  },
+  "releaseNotes": [
+    "1-tap Offline Intelligence Pack & streamlined onboarding",
+    "Smarter multi-intent extraction, dialect resilience & instant edit sync",
+    "Reliable voice recording fallback & faster model downloads"
+  ]
+}

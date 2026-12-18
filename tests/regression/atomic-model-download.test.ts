@@ -24,13 +24,50 @@ class FakeFile implements AtomicDownloadFileLike {
     this.deletedCount += 1;
   }
 
-  move(destination: AtomicDownloadFileLike): void {
+  move(destination: AtomicDownloadFileLike): Promise<void> | void {
     const dest = destination as FakeFile;
     dest.exists = this.exists;
     dest.size = this.size;
     this.exists = false;
     this.size = 0;
     this.movedTo = dest;
+  }
+}
+
+/**
+ * Mirrors Expo SDK 58 `File.move()` which is an AsyncFunction returning `Promise<void>`
+ * on both Android (`Dispatchers.IO`) and iOS (async native queue), and mutates the
+ * source `File` handle's URI to point to the destination upon completion.
+ */
+class AsyncFakeFile extends FakeFile {
+  private readonly delayMs: number;
+  private readonly failMoveWith?: Error;
+
+  constructor(
+    name: string,
+    opts?: { exists?: boolean; size?: number; delayMs?: number; failMoveWith?: Error }
+  ) {
+    super(name, opts);
+    this.delayMs = opts?.delayMs ?? 10;
+    this.failMoveWith = opts?.failMoveWith;
+  }
+
+  override move(destination: AtomicDownloadFileLike): Promise<void> {
+    const dest = destination as FakeFile;
+    return new Promise<void>((resolve, reject) => {
+      setTimeout(() => {
+        if (this.failMoveWith) {
+          reject(this.failMoveWith);
+          return;
+        }
+        dest.exists = this.exists;
+        dest.size = this.size;
+        this.exists = false;
+        this.size = 0;
+        this.movedTo = dest;
+        resolve();
+      }, this.delayMs);
+    });
   }
 }
 
@@ -129,5 +166,55 @@ describe('Regression (TDD): Atomic .part model downloads & concurrency lock', ()
     expect(r1.ok).toBe(true);
     expect(r2.ok).toBe(true);
     expect(target.size).toBe(60_000_000);
+  });
+
+  it('awaits async File.move() (Expo SDK 58) before verifying target so first download never falsely fails', async () => {
+    const target = new AsyncFakeFile('ggml-base-q5_1.bin');
+    const part = new AsyncFakeFile('ggml-base-q5_1.bin.part', { delayMs: 15 });
+
+    const res = await atomicDownloadModelFile({
+      key: 'whisper:base-async-move',
+      label: 'Whisper Base',
+      url: 'https://example.com/ggml-base-q5_1.bin',
+      target,
+      part,
+      minValidBytes: 45_000_000,
+      downloadToFile: async (_url, dest, onProgress) => {
+        (dest as FakeFile).exists = true;
+        (dest as FakeFile).size = 60_000_000;
+        onProgress?.(100);
+      },
+    });
+
+    expect(res.ok).toBe(true);
+    expect(target.exists).toBe(true);
+    expect(target.size).toBe(60_000_000);
+    expect(part.exists).toBe(false);
+  });
+
+  it('cleans up .part and reports failure cleanly when async File.move() rejects', async () => {
+    const target = new AsyncFakeFile('ggml-base-q5_1.bin');
+    const part = new AsyncFakeFile('ggml-base-q5_1.bin.part', {
+      delayMs: 5,
+      failMoveWith: new Error('ENOSPC: no space left on device'),
+    });
+
+    const res = await atomicDownloadModelFile({
+      key: 'whisper:base-async-move-fail',
+      label: 'Whisper Base',
+      url: 'https://example.com/ggml-base-q5_1.bin',
+      target,
+      part,
+      minValidBytes: 45_000_000,
+      downloadToFile: async (_url, dest) => {
+        (dest as FakeFile).exists = true;
+        (dest as FakeFile).size = 60_000_000;
+      },
+    });
+
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('ENOSPC');
+    expect(target.exists).toBe(false);
+    expect(part.exists).toBe(false);
   });
 });

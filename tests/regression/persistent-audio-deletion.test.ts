@@ -207,4 +207,39 @@ describe('Regression: Persistent Audio Deletion Across App Restarts', () => {
     expect(afterFailed?.deletedAt).toBeNull();
     expect(fs.existsSync(physicalPath)).toBe(true);
   });
+
+  it('awaits async File.copy() (Expo SDK 58) before returning the persisted audio URI', async () => {
+    const root = makeTempDir();
+    const baseDriver = createNodeFsDriver(root);
+    const asyncDriver: AudioFileSystemDriver = {
+      ...baseDriver,
+      copyFile(srcUri: string, destUri: string): Promise<void> {
+        return new Promise((resolve) => {
+          setTimeout(() => {
+            baseDriver.copyFile(srcUri, destUri);
+            resolve();
+          }, 15);
+        });
+      },
+    };
+    const clock = new FixedClock(new Date('2026-12-16T10:00:00Z'));
+    const ids = new SequentialIdGenerator();
+    const vault = new NativeFileSystemAudioVault(ids, clock, { fsDriver: asyncDriver });
+
+    const tempRecPath = path.join(root, 'async-rec.wav');
+    fs.writeFileSync(tempRecPath, new TextEncoder().encode('RIFF....WAVEfmt async'));
+
+    const asset = await vault.saveAudioBlob({
+      memoryId: 'mem_1',
+      uri: pathToFileURL(tempRecPath).toString(),
+      mimeType: 'audio/wav',
+      durationMs: 2000,
+      sizeBytes: 21,
+      waveformSamples: [0.4, 0.5],
+    });
+
+    // The copied file must ALREADY exist on disk when saveAudioBlob resolves
+    expect(asset.uri).toContain('/muki_audio/');
+    expect(fs.existsSync(fileURLToPath(asset.uri))).toBe(true);
+  });
 });

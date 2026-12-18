@@ -25,6 +25,7 @@ import {
 } from '../../../adapters/native/whisper-on-device';
 import { APP_VERSION, PRIVACY_POLICY_URL, SUPPORT_URL } from '../../../core/domain/app-meta';
 import { PrivacySettings } from '../../../core/domain/types';
+import { AppUpdateSnapshot } from '../../../core/usecases/app-update-checker';
 import { MukiService } from '../../../core/usecases/muki-service';
 import { ON_DEVICE_LLM_MODELS, eraseAllAiLabsTraces } from '../../../features/ai-labs';
 import { MukiTheme } from '../../theme/tokens';
@@ -52,6 +53,9 @@ interface SettingsOverviewViewProps {
   readonly privacySettings: PrivacySettings;
   readonly overlayState: FloatingOverlayState;
   readonly refreshOverlayState: () => Promise<FloatingOverlayState>;
+  readonly appUpdateSnapshot: AppUpdateSnapshot;
+  readonly onCheckForAppUpdate: (options?: { readonly force?: boolean }) => Promise<AppUpdateSnapshot>;
+  readonly onOpenAppUpdateStore: () => Promise<void>;
   readonly onUpdateSettings: (patch: Partial<PrivacySettings>) => Promise<void>;
   readonly onNavigate: (route: Exclude<SettingsSubRoute, 'overview'>) => void;
   readonly onReplayOnboarding: () => void;
@@ -65,6 +69,9 @@ export function SettingsOverviewView({
   privacySettings,
   overlayState,
   refreshOverlayState,
+  appUpdateSnapshot,
+  onCheckForAppUpdate,
+  onOpenAppUpdateStore,
   onUpdateSettings,
   onNavigate,
   onReplayOnboarding,
@@ -98,7 +105,32 @@ export function SettingsOverviewView({
       }
     });
 
-    return () => sub.remove();
+    const handleManualUpdateCheck = async () => {
+    if (appUpdateSnapshot.update) {
+      await onOpenAppUpdateStore();
+      return;
+    }
+    if (Platform.OS === 'web') {
+      showToast(`Muki v${APP_VERSION} is up to date`);
+      return;
+    }
+    const snap = await onCheckForAppUpdate({ force: true });
+    if (snap.status === 'update_available' && snap.update) {
+      showToast(`Muki v${snap.update.latestVersion} is available — tap again to update`);
+    } else if (snap.status === 'up_to_date') {
+      showToast(`Muki v${APP_VERSION} is up to date`);
+    } else {
+      showToast(snap.errorMessage ?? 'Could not check for updates right now');
+    }
+  };
+
+  const updateRowValue = appUpdateSnapshot.update
+    ? `v${appUpdateSnapshot.update.latestVersion} available`
+    : appUpdateSnapshot.status === 'checking'
+      ? 'Checking…'
+      : `v${APP_VERSION}`;
+
+  return () => sub.remove();
   }, [refreshOverlayState, showToast]);
 
   const handleToggleFloatingOverlay = async (enable: boolean) => {
@@ -266,6 +298,31 @@ export function SettingsOverviewView({
     : overlayState.running
       ? 'Active over apps'
       : 'Android';
+
+  const handleManualUpdateCheck = async () => {
+    if (appUpdateSnapshot.update) {
+      await onOpenAppUpdateStore();
+      return;
+    }
+    if (Platform.OS === 'web') {
+      showToast(`Muki v${APP_VERSION} is up to date`);
+      return;
+    }
+    const snap = await onCheckForAppUpdate({ force: true });
+    if (snap.status === 'update_available' && snap.update) {
+      showToast(`Muki v${snap.update.latestVersion} is available — tap again to update`);
+    } else if (snap.status === 'up_to_date') {
+      showToast(`Muki v${APP_VERSION} is up to date`);
+    } else {
+      showToast(snap.errorMessage ?? 'Could not check for updates right now');
+    }
+  };
+
+  const updateRowValue = appUpdateSnapshot.update
+    ? `v${appUpdateSnapshot.update.latestVersion} available`
+    : appUpdateSnapshot.status === 'checking'
+      ? 'Checking…'
+      : `v${APP_VERSION}`;
 
   return (
     <View style={styles.container}>
@@ -476,6 +533,39 @@ export function SettingsOverviewView({
 
       {/* Section 4: ABOUT */}
       <SettingsSection theme={theme} title="ABOUT">
+        <SettingsRow
+          theme={theme}
+          icon="arrow-up-circle-outline"
+          label={appUpdateSnapshot.update ? 'Update Available' : 'Check for Updates'}
+          subtitle={
+            appUpdateSnapshot.update
+              ? Platform.OS === 'ios'
+                ? 'Tap to open App Store / TestFlight'
+                : 'Tap to open Google Play'
+              : 'Read-only version check · zero user data sent'
+          }
+          value={updateRowValue}
+          chevron={appUpdateSnapshot.update ? 'external' : 'forward'}
+          onPress={() => {
+            handleManualUpdateCheck().catch(() => {});
+          }}
+        />
+        {Platform.OS !== 'web' && (
+          <SettingsRow
+            theme={theme}
+            label="Automatic Update Checks"
+            subtitle="Quietly checks every 12h when online"
+            rightElement={
+              <Switch
+                value={privacySettings.autoCheckUpdates !== false}
+                onValueChange={(autoCheckUpdates) => {
+                  onUpdateSettings({ autoCheckUpdates }).catch(() => {});
+                }}
+                trackColor={{ false: c.borderStrong, true: c.accent }}
+              />
+            }
+          />
+        )}
         <SettingsRow
           theme={theme}
           label="Replay Welcome Intro"

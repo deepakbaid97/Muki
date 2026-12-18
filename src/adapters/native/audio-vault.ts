@@ -12,7 +12,7 @@ export interface AudioFileSystemDriver {
   ensureAudioDir(): string;
   joinAudioFile(filename: string): string;
   fileExists(uri: string): boolean;
-  copyFile(srcUri: string, destUri: string): void;
+  copyFile(srcUri: string, destUri: string): Promise<void> | void;
   deleteFile(uri: string): void;
   readBytes(uri: string): Promise<Uint8Array>;
   writeBytes(uri: string, bytes: Uint8Array): Promise<void>;
@@ -42,11 +42,11 @@ function createExpoAudioFileSystemDriver(): AudioFileSystemDriver {
         return false;
       }
     },
-    copyFile(srcUri: string, destUri: string): void {
+    async copyFile(srcUri: string, destUri: string): Promise<void> {
       const src = new File(srcUri);
       const dest = new File(destUri);
       if (src.exists) {
-        src.copy(dest);
+        await src.copy(dest);
       }
     },
     deleteFile(uri: string): void {
@@ -145,7 +145,7 @@ export class NativeFileSystemAudioVault implements AudioVaultPort {
         const ext = inferExtension(input.uri, input.mimeType);
         const destUri = this.fs.joinAudioFile(`${id}${ext}`);
         if (this.fs.fileExists(input.uri)) {
-          this.fs.copyFile(input.uri, destUri);
+          await this.fs.copyFile(input.uri, destUri);
           persistedUri = destUri;
         }
       }

@@ -2,6 +2,11 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { AppState, Platform, useColorScheme } from 'react-native';
 import * as Linking from 'expo-linking';
 import * as Haptics from 'expo-haptics';
+import {
+  fetchAppUpdateCandidates,
+  getCurrentUpdatePlatform,
+  openAppStoreForUpdate,
+} from '../../adapters/native/app-update-adapter';
 import { getDeviceCapabilities } from '../../adapters/native/device-capabilities';
 import {
   acknowledgePendingOverlayCapture,
@@ -23,6 +28,7 @@ import {
   isWhisperModelDownloaded,
   isWhisperNativeAvailable,
 } from '../../adapters/native/whisper-on-device';
+import { APP_VERSION } from '../../core/domain/app-meta';
 import {
   AssistantMessage,
   CaptureModality,
@@ -45,6 +51,12 @@ import {
   LocalModelRecommendation,
   recommendLocalModels,
 } from '../../core/engines/model-recommender';
+import {
+  AppUpdateController,
+  AppUpdateSnapshot,
+  evaluateWhatsNewBanner,
+  shouldShowUpdateBanner,
+} from '../../core/usecases/app-update-checker';
 import { CaptureOutcome, MukiService, VoiceCaptureInput } from '../../core/usecases/muki-service';
 import {
   OfflineModelPackController,
@@ -115,6 +127,13 @@ interface MukiContextValue {
   readonly offlinePackPlan: OfflinePackPlan;
   readonly offlinePackSnapshot: OfflinePackSnapshot;
   readonly startOfflinePack: () => void;
+  readonly appUpdateSnapshot: AppUpdateSnapshot;
+  readonly showUpdateBanner: boolean;
+  readonly whatsNewVisible: boolean;
+  readonly checkForAppUpdate: (options?: { readonly force?: boolean }) => Promise<AppUpdateSnapshot>;
+  readonly openAppUpdateStore: () => Promise<void>;
+  readonly dismissAppUpdate: () => Promise<void>;
+  readonly dismissWhatsNew: () => Promise<void>;
   readonly refreshAll: () => Promise<void>;
 }
 
@@ -167,6 +186,23 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
   const [dailyPlan, setDailyPlan] = useState<DailyPlanProposal | null>(null);
   const [weeklyOverview, setWeeklyOverview] = useState<WeeklyOverview | null>(null);
   const [assistantHistory, setAssistantHistory] = useState<readonly AssistantMessage[]>([]);
+  const [whatsNewVisible, setWhatsNewVisible] = useState(false);
+  const seededWhatsNewVersionRef = useRef(false);
+
+  const appUpdateControllerRef = useRef<AppUpdateController | null>(null);
+  if (!appUpdateControllerRef.current) {
+    appUpdateControllerRef.current = new AppUpdateController({
+      currentVersion: APP_VERSION,
+      platform: getCurrentUpdatePlatform(),
+      fetchCandidates: (platform) => fetchAppUpdateCandidates(platform),
+      onSnapshotChange: (nextSnap) => {
+        setAppUpdateSnapshot(nextSnap);
+      },
+    });
+  }
+  const [appUpdateSnapshot, setAppUpdateSnapshot] = useState<AppUpdateSnapshot>(() =>
+    appUpdateControllerRef.current!.getSnapshot()
+  );
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -455,6 +491,69 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
     }
   }, [ingestOverlayCapture, showToast]);
 
+  const checkForAppUpdate = useCallback(
+    async (options?: { readonly force?: boolean }): Promise<AppUpdateSnapshot> => {
+      const ctrl = appUpdateControllerRef.current!;
+      return ctrl.checkForUpdate({
+        force: options?.force,
+        autoCheckEnabled: privacySettingsRef.current.autoCheckUpdates !== false,
+      });
+    },
+    []
+  );
+
+  const openAppUpdateStore = useCallback(async () => {
+    const storeUrl = appUpdateSnapshot.update?.storeUrl;
+    const opened = await openAppStoreForUpdate(storeUrl);
+    if (!opened) {
+      showToast('Could not open the app store right now');
+    }
+  }, [appUpdateSnapshot.update?.storeUrl, showToast]);
+
+  const dismissAppUpdate = useCallback(async () => {
+    const version = appUpdateSnapshot.update?.latestVersion;
+    if (!version) return;
+    await service.updatePrivacySettings({ dismissedUpdateVersion: version });
+    await refreshAll();
+  }, [appUpdateSnapshot.update?.latestVersion, service, refreshAll]);
+
+  const dismissWhatsNew = useCallback(async () => {
+    setWhatsNewVisible(false);
+    await service.updatePrivacySettings({ lastSeenAppVersion: APP_VERSION });
+    await refreshAll();
+  }, [service, refreshAll]);
+
+  const showUpdateBanner = useMemo(
+    () =>
+      shouldShowUpdateBanner(
+        appUpdateSnapshot.update,
+        privacySettings.dismissedUpdateVersion
+      ),
+    [appUpdateSnapshot.update, privacySettings.dismissedUpdateVersion]
+  );
+
+  // Check for app updates (throttled every 12h) & evaluate offline What's New card
+  useEffect(() => {
+    if (!ready || onboardingOpen) return;
+
+    const whatsNew = evaluateWhatsNewBanner({
+      currentVersion: APP_VERSION,
+      lastSeenAppVersion: privacySettingsRef.current.lastSeenAppVersion,
+      hasCompletedOnboarding: Boolean(privacySettingsRef.current.hasCompletedOnboarding),
+    });
+    if (whatsNew.shouldShow) {
+      setWhatsNewVisible(true);
+    } else if (whatsNew.shouldSeedSilently && !seededWhatsNewVersionRef.current) {
+      seededWhatsNewVersionRef.current = true;
+      service
+        .updatePrivacySettings({ lastSeenAppVersion: APP_VERSION })
+        .then(() => refreshAllRef.current())
+        .catch(() => {});
+    }
+
+    checkForAppUpdate().catch(() => {});
+  }, [ready, onboardingOpen, checkForAppUpdate, service]);
+
   // Listen for Android Floating Voice Badge recordings & drain durable queue on launch/resume
   useEffect(() => {
     if (!ready) return;
@@ -494,6 +593,9 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
           .catch(() => {});
         refreshOverlayState().catch(() => {});
         drainOverlayQueue().catch(() => {});
+        if (!onboardingOpen) {
+          checkForAppUpdate().catch(() => {});
+        }
       }
     });
 
@@ -501,7 +603,7 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       unsubOverlay();
       appStateSub.remove();
     };
-  }, [ready, refreshOverlayState, drainOverlayQueue, ingestOverlayCapture]);
+  }, [ready, onboardingOpen, refreshOverlayState, drainOverlayQueue, ingestOverlayCapture, checkForAppUpdate]);
 
   const theme = useMemo(() => {
     if (privacySettings.themePreference === 'dark') return DARK_THEME;
@@ -636,6 +738,13 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       offlinePackPlan,
       offlinePackSnapshot,
       startOfflinePack,
+      appUpdateSnapshot,
+      showUpdateBanner,
+      whatsNewVisible,
+      checkForAppUpdate,
+      openAppUpdateStore,
+      dismissAppUpdate,
+      dismissWhatsNew,
       refreshAll,
     }),
     [
@@ -680,6 +789,13 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       offlinePackPlan,
       offlinePackSnapshot,
       startOfflinePack,
+      appUpdateSnapshot,
+      showUpdateBanner,
+      whatsNewVisible,
+      checkForAppUpdate,
+      openAppUpdateStore,
+      dismissAppUpdate,
+      dismissWhatsNew,
       refreshAll,
     ]
   );

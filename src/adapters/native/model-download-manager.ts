@@ -2,7 +2,7 @@ export interface AtomicDownloadFileLike {
   readonly exists: boolean;
   readonly size?: number | null;
   delete(): void;
-  move(destination: AtomicDownloadFileLike): void;
+  move(destination: AtomicDownloadFileLike): Promise<void> | void;
 }
 
 export interface AtomicDownloadResult {
@@ -76,6 +76,7 @@ export function atomicDownloadModelFile(
   };
 
   const promise = (async (): Promise<AtomicDownloadResult> => {
+    let movedToTarget = false;
     try {
       if (
         !input.forceRedownload &&
@@ -123,7 +124,10 @@ export function atomicDownloadModelFile(
       if (input.target.exists) {
         input.target.delete();
       }
-      input.part.move(input.target);
+      // Expo SDK 58 File.move() is async (Promise<void>) on both Android and iOS;
+      // awaiting it guarantees the rename has completed before verifying target.
+      await input.part.move(input.target);
+      movedToTarget = true;
 
       if (!input.target.exists || (input.target.size ?? 0) < input.minValidBytes) {
         if (input.target.exists) {
@@ -144,7 +148,9 @@ export function atomicDownloadModelFile(
         message: input.successMessage ?? `${input.label} downloaded and ready offline.`,
       };
     } catch (err) {
-      if (input.part.exists) {
+      // Note: Expo File.move() mutates `part.uri` to point at `target` once moved,
+      // so only clean up `part` if the move itself did not complete.
+      if (!movedToTarget && input.part.exists) {
         try {
           input.part.delete();
         } catch {

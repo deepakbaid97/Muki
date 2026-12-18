@@ -29,6 +29,9 @@ export function PrivacySettingsModal() {
     theme,
     overlayState,
     refreshOverlayState,
+    appUpdateSnapshot,
+    checkForAppUpdate,
+    openAppUpdateStore,
     refreshAll,
     showToast,
   } = useMuki();
@@ -153,6 +156,9 @@ export function PrivacySettingsModal() {
                   privacySettings={privacySettings}
                   overlayState={overlayState}
                   refreshOverlayState={refreshOverlayState}
+                  appUpdateSnapshot={appUpdateSnapshot}
+                  onCheckForAppUpdate={checkForAppUpdate}
+                  onOpenAppUpdateStore={openAppUpdateStore}
                   onUpdateSettings={updateSettings}
                   onNavigate={(sub) => navigateTo(sub)}
                   onReplayOnboarding={replayOnboarding}
