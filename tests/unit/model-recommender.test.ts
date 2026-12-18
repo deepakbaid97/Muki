@@ -88,4 +88,42 @@ describe('Dynamic on-device model recommender', () => {
     expect(rec.canDownloadWhisper).toBe(true);
     expect(rec.canDownloadSemanticSearch).toBe(true);
   });
+
+  it('recommends the highest-accuracy pack across all 3 models on capable iPhones (>= 6 GB RAM & >= 5 GB free disk)', () => {
+    const rec = recommendLocalModels({
+      platform: 'ios',
+      totalRamBytes: 5.6 * GB,
+      availableDiskBytes: 12 * GB,
+    });
+    expect(rec.recommendedWhisperId).toBe('small');
+    expect(rec.recommendedEmbeddingId).toBe('multilingual-e5-small');
+    expect(rec.recommendedLlmId).toBe('qwen2.5-1.5b');
+    expect(rec.llmTier).toBe('high-accuracy');
+    expect(rec.llmSizeLabel).toBe('~985 MB');
+    expect(rec.badgeLabel).toBe('Highest accuracy');
+  });
+
+  it('steps down to balanced pack on capable iPhones when free disk is between 3 GB and 5 GB', () => {
+    const rec = recommendLocalModels({
+      platform: 'ios',
+      totalRamBytes: 8 * GB,
+      availableDiskBytes: 4.0 * GB,
+    });
+    expect(rec.recommendedWhisperId).toBe('base');
+    expect(rec.recommendedEmbeddingId).toBe('bge-small-en');
+    expect(rec.recommendedLlmId).toBe('gemma3-1b');
+    expect(rec.llmTier).toBe('balanced');
+  });
+
+  it('protects 4 GB iPhones from Jetsam OOM crashes even when ample storage is available', () => {
+    const rec = recommendLocalModels({
+      platform: 'ios',
+      totalRamBytes: 3.8 * GB,
+      availableDiskBytes: 64 * GB,
+    });
+    expect(rec.recommendedWhisperId).toBe('base');
+    expect(rec.recommendedEmbeddingId).toBe('bge-small-en');
+    expect(rec.recommendedLlmId).toBe('qwen2.5-0.5b');
+    expect(rec.llmTier).toBe('compact');
+  });
 });

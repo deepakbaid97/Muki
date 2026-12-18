@@ -211,4 +211,50 @@ describe('OfflineModelPackController & Onboarding Gating', () => {
       }).canContinue
     ).toBe(true);
   });
+
+  it('builds and activates the iOS High-Accuracy Pack (small + multilingual-e5-small + qwen2.5-1.5b)', async () => {
+    const iosRec = recommendLocalModels({
+      platform: 'ios',
+      totalRamBytes: 8 * GB,
+      availableDiskBytes: 20 * GB,
+    });
+    const plan = buildOfflinePackPlan({
+      recommendation: iosRec,
+      nativeSupport: { whisper: true, embedding: true, llm: true },
+      downloaded: { whisper: false, embedding: false, llm: false },
+    });
+
+    expect(plan.items.map((i) => `${i.id}:${i.modelId}`)).toEqual([
+      'whisper:small',
+      'embedding:multilingual-e5-small',
+      'llm:qwen2.5-1.5b',
+    ]);
+    expect(plan.totalSizeMb).toBe(1301);
+
+    const settingPatches: Array<Partial<PrivacySettings>> = [];
+    const controller = new OfflineModelPackController({
+      plan,
+      downloadWhisper: async () => ({ ok: true, message: 'ok' }),
+      downloadEmbedding: async () => ({ ok: true, message: 'ok' }),
+      downloadLlm: async () => ({ ok: true, message: 'ok' }),
+      updateSettings: async (patch) => {
+        settingPatches.push(patch);
+      },
+    });
+
+    const snap = await controller.start();
+    expect(snap.state).toBe('completed');
+    expect(settingPatches).toEqual([
+      { voiceEngine: 'whisper-on-device', whisperModelId: 'small' },
+      { semanticSearchModelId: 'multilingual-e5-small' },
+      {
+        aiLabs: {
+          ...DEFAULT_AI_LABS_CONFIG,
+          enabled: true,
+          mode: 'on-device-llm',
+          onDeviceModelId: 'qwen2.5-1.5b',
+        },
+      },
+    ]);
+  });
 });

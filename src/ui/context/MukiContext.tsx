@@ -771,8 +771,8 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
           llm: isOnDeviceLlmRuntimeAvailable(),
         },
         downloaded: {
-          whisper: isWhisperModelDownloaded('base'),
-          embedding: isEmbeddingModelDownloaded('bge-small-en'),
+          whisper: isWhisperModelDownloaded(offlinePackRecommendation.recommendedWhisperId),
+          embedding: isEmbeddingModelDownloaded(offlinePackRecommendation.recommendedEmbeddingId),
           llm: offlinePackRecommendation.recommendedLlmId
             ? isLabsModelDownloaded(offlinePackRecommendation.recommendedLlmId)
             : false,
@@ -795,8 +795,10 @@ export function MukiProvider({ children }: { children: React.ReactNode }) {
       plan: offlinePackPlan,
       allActivated,
       getCurrentAiLabs: () => privacySettingsRef.current.aiLabs,
-      downloadWhisper: (onProgress) => downloadWhisperModel('base', onProgress),
-      downloadEmbedding: (onProgress) => downloadEmbeddingModel('bge-small-en', onProgress),
+      downloadWhisper: (onProgress) =>
+        downloadWhisperModel(offlinePackRecommendation.recommendedWhisperId, onProgress),
+      downloadEmbedding: (onProgress) =>
+        downloadEmbeddingModel(offlinePackRecommendation.recommendedEmbeddingId, onProgress),
       downloadLlm: (modelId, onProgress) => downloadLabsModel(modelId, undefined, onProgress),
       updateSettings: async (patch) => {
         await service.updatePrivacySettings(patch);
