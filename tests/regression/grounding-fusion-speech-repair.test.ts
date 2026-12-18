@@ -40,6 +40,48 @@ describe('Regression (TDD): Grounding substring traps, fusion task linking & dot
     expect(isGroundedInTranscript('Priya', 'Call Priya tomorrow morning')).toBe(true);
   });
 
+  it('rejects partial-match hallucinations where only a generic action verb or partial noun overlaps', () => {
+    // Generic verb alone ("Call", "Buy", "Send") MUST NOT ground a hallucinated entity/object
+    expect(isGroundedInTranscript('Call Priya', 'Call Alex')).toBe(false);
+    expect(isGroundedInTranscript('Buy eggs', 'Buy milk')).toBe(false);
+    expect(isGroundedInTranscript('Send invoice', 'Send email')).toBe(false);
+
+    // Hallucinated proper noun inside a mostly-matching sentence MUST be rejected
+    expect(
+      isGroundedInTranscript('Call Priya about the trip', 'Call Alex about the trip')
+    ).toBe(false);
+
+    // Swapped concrete object noun ("water bill" vs "Wi-Fi bill") MUST be rejected
+    expect(isGroundedInTranscript('Pay water bill', 'Pay Wi-Fi bill')).toBe(false);
+
+    // End-to-end groundStructuredIntentPlan drops hallucinated tasks & reminders
+    const grounded = groundStructuredIntentPlan({
+      rawText: 'Remind me tomorrow at 10 AM to call Alex.',
+      now: NOW,
+      savedPlaces: [],
+      plan: {
+        title: 'Call Alex',
+        category: 'reminder',
+        tasks: [
+          { title: 'Call Alex', priority: 'medium', whenPhrase: 'tomorrow at 10 AM', person: 'Alex' },
+          { title: 'Call Priya', priority: 'medium', whenPhrase: 'tomorrow at 10 AM', person: 'Priya' },
+        ],
+        reminders: [
+          { title: 'Call Alex', whenPhrase: 'tomorrow at 10 AM' },
+          { title: 'Call Priya', whenPhrase: 'tomorrow at 10 AM' },
+        ],
+        lists: [],
+        commitments: [],
+        people: ['Alex', 'Priya'],
+        projects: [],
+      },
+    });
+
+    expect(grounded.people).toEqual(['Alex']);
+    expect(grounded.tasks.map((t) => t.title)).toEqual(['Call Alex']);
+    expect(grounded.reminders.map((r) => r.title)).toEqual(['Call Alex']);
+  });
+
   it('sets needsClarification on unconfigured LLM location reminders and matches commitment person accurately', () => {
     const grounded = groundStructuredIntentPlan({
       rawText:
@@ -50,7 +92,7 @@ describe('Regression (TDD): Grounding substring traps, fusion task linking & dot
         title: 'Budget & unpack',
         category: 'commitment',
         tasks: [],
-        reminders: [{ title: 'Unpack bags', placePhrase: 'when I reach home' }],
+        reminders: [{ title: 'Unpack', placePhrase: 'when I reach home' }],
         lists: [],
         commitments: [
           { summary: 'Send Priya the budget', whenPhrase: 'tomorrow' },

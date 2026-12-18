@@ -19,7 +19,40 @@ import { StructuredIntentPlan } from './intent-schema';
 const STOP_WORDS = new Set([
   'a', 'an', 'the', 'to', 'of', 'in', 'on', 'for', 'at', 'by', 'my', 'our', 'your',
   'and', 'or', 'some', 'with', 'from', 'into', 'onto', 'list', 'please', 'also',
+  'about', 'this', 'that', 'these', 'those', 'it', 'me', 'us', 'them', 'up', 'out',
 ]);
+
+/**
+ * Common task/reminder action verbs that carry no entity-specific grounding signal on their own
+ * (e.g., matching "call" alone must NEVER ground "Call Priya" against "Call Alex").
+ */
+const GENERIC_ACTION_VERBS = new Set(
+  [
+    'call', 'email', 'text', 'message', 'ping', 'send', 'share', 'reply',
+    'buy', 'get', 'grab', 'pick', 'order', 'pack', 'bring', 'take', 'pay',
+    'book', 'schedule', 'meet', 'talk', 'ask', 'tell', 'remind', 'follow',
+    'check', 'make', 'do', 'fix', 'repair', 'clean', 'wash', 'write', 'read',
+    'review', 'update', 'submit', 'finish', 'complete', 'prepare', 'draft',
+    'move', 'add', 'put', 'remove', 'cancel', 'renew', 'return', 'open',
+    'start', 'stop', 'run', 'go', 'visit', 'drop', 'throw', 'water', 'feed',
+    'cook', 'charge', 'work', 'handle', 'track', 'apply', 'set',
+  ].map(stemToken)
+);
+
+function extractNonInitialProperNouns(phrase: string): string[] {
+  const words = phrase.trim().split(/\s+/);
+  const nouns: string[] = [];
+  for (let i = 1; i < words.length; i += 1) {
+    const cleaned = words[i]!.replace(/^[^A-Za-z]+|[^A-Za-z-]+$/g, '');
+    if (/^[A-Z][a-z]{2,}(?:-[A-Z][a-z]+)?$/.test(cleaned)) {
+      const lower = cleaned.toLowerCase();
+      if (!STOP_WORDS.has(lower) && !GENERIC_ACTION_VERBS.has(stemToken(lower))) {
+        nouns.push(cleaned);
+      }
+    }
+  }
+  return nouns;
+}
 
 const INVALID_LIST_NAMES = new Set([
   'app', 'application', 'feature', 'features', 'thing', 'things', 'stuff',
@@ -49,11 +82,34 @@ function normalizeTokens(text: string): string[] {
     .map(stemToken);
 }
 
+function tokenMatchesTranscript(
+  tok: string,
+  transcriptTokens: ReadonlySet<string>,
+  transcriptTokenList: readonly string[]
+): boolean {
+  if (transcriptTokens.has(tok)) return true;
+  // Allow minor morphological suffix variance (e.g. "organise"/"organising") only for
+  // longer tokens (>= 5 chars) at whole-token boundaries — never arbitrary substrings.
+  if (tok.length >= 5) {
+    return transcriptTokenList.some(
+      (t) =>
+        t.length >= 5 &&
+        Math.abs(t.length - tok.length) <= 3 &&
+        (t.startsWith(tok) || tok.startsWith(t))
+    );
+  }
+  return false;
+}
+
 /**
  * Deterministic anti-hallucination guard:
- * Verifies that an LLM-extracted phrase (list item, person name, project name, task)
- * is genuinely grounded in the user's transcript tokens using whole-token / stem matching
- * (never unanchored substring matching like "ice" inside "office" or "ham" inside "shampoo").
+ * Verifies that an LLM-extracted phrase (list item, person name, project name, task, reminder)
+ * is genuinely grounded in the user's transcript tokens using whole-token / stem matching:
+ * 1. Never uses unanchored substring matching ("ice" inside "office", "ham" inside "shampoo").
+ * 2. Every non-initial capitalized proper noun in the phrase (e.g. "Priya" in "Call Priya about
+ *    the trip") must appear in the transcript.
+ * 3. Generic action verbs alone ("Call", "Buy", "Send", "Pay") never ground an unmentioned entity
+ *    or object ("Call Priya" against "Call Alex", "Pay water bill" against "Pay Wi-Fi bill").
  */
 export function isGroundedInTranscript(
   phrase: string,
@@ -65,31 +121,39 @@ export function isGroundedInTranscript(
   const transcriptTokenList = normalizeTokens(transcript);
   const transcriptTokens = new Set(transcriptTokenList);
 
-  let matched = 0;
-  for (const tok of phraseTokens) {
-    if (transcriptTokens.has(tok)) {
-      matched += 1;
-      continue;
-    }
-    // Allow minor morphological suffix variance (e.g. "organise"/"organising") only for
-    // longer tokens (>= 5 chars) at whole-token boundaries — never arbitrary substrings.
-    if (
-      tok.length >= 5 &&
-      transcriptTokenList.some(
-        (t) =>
-          t.length >= 5 &&
-          Math.abs(t.length - tok.length) <= 3 &&
-          (t.startsWith(tok) || tok.startsWith(t))
-      )
-    ) {
-      matched += 1;
+  const matches = (tok: string) =>
+    tokenMatchesTranscript(tok, transcriptTokens, transcriptTokenList);
+
+  if (options?.requireAllTokens) {
+    return phraseTokens.every(matches);
+  }
+
+  // Every non-initial capitalized proper noun in the extracted phrase must be grounded
+  for (const proper of extractNonInitialProperNouns(phrase)) {
+    const properTokens = normalizeTokens(proper);
+    if (properTokens.length > 0 && !properTokens.every(matches)) {
+      return false;
     }
   }
 
-  if (options?.requireAllTokens) {
-    return matched === phraseTokens.length;
+  // Exclude a generic head action verb at index 0 (e.g. "Call" in "Call Priya", "Pay" in
+  // "Pay water bill") while keeping verb/noun homographs in object positions ("water", "email", "book").
+  const substantiveTokens = phraseTokens.filter(
+    (tok, idx) => !(idx === 0 && GENERIC_ACTION_VERBS.has(tok))
+  );
+  if (substantiveTokens.length === 0) {
+    // Verb-only phrase (e.g. "Unpack", "Stretch"): all verb tokens must appear
+    return phraseTokens.every(matches);
   }
-  return matched >= Math.ceil(phraseTokens.length / 2);
+
+  let substantiveMatched = 0;
+  for (const tok of substantiveTokens) {
+    if (matches(tok)) substantiveMatched += 1;
+  }
+
+  // Require >= 2/3 of substantive tokens (1/1, 2/2, 2/3, 3/4, ...) so a swapped entity
+  // or swapped object noun ("Call Priya", "Pay water bill") never passes grounding.
+  return substantiveMatched >= Math.ceil(substantiveTokens.length * (2 / 3));
 }
 
 function toTitleCase(raw: string): string {
