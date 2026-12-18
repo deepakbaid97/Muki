@@ -39,7 +39,7 @@ public struct StartThoughtRecordingIntent: AudioRecordingIntent, LiveActivityInt
       )
       let fgOutcome = await MukiQuickRecordingCoordinator.shared.requestPermissionAndStartInForeground(
         entryPoint: "control_center",
-        requireLiveActivity: false
+        requireLiveActivity: true
       )
       if !fgOutcome.ok {
         throw MukiRecordingIntentError.startupFailed(

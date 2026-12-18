@@ -177,6 +177,8 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
         errorMessage: "Microphone permission is disabled. Enable Microphone for Muki in iOS Settings."
       )
     }
+    // Microphone permission is now granted; clear any persisted permission-required flag before starting
+    clearPermissionFlagIfIdle()
     return await startRecordingInternal(
       entryPoint: entryPoint,
       requireLiveActivity: requireLiveActivity
@@ -369,7 +371,7 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
       activeLiveActivityId = activityId
     case .disabled:
       if requireLiveActivity {
-        rollbackFailedStartup(recorder: newRecorder, fileURL: fileURL, session: session)
+        await rollbackFailedStartup(recorder: newRecorder, fileURL: fileURL, session: session)
         return MukiStartRecordingOutcome(
           ok: false,
           sessionId: nil,
@@ -386,7 +388,7 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
       activeLiveActivityId = nil
     case .unsupported:
       if requireLiveActivity {
-        rollbackFailedStartup(recorder: newRecorder, fileURL: fileURL, session: session)
+        await rollbackFailedStartup(recorder: newRecorder, fileURL: fileURL, session: session)
         return MukiStartRecordingOutcome(
           ok: false,
           sessionId: nil,
@@ -403,7 +405,7 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
       activeLiveActivityId = nil
     case .failed(let reason):
       if requireLiveActivity {
-        rollbackFailedStartup(recorder: newRecorder, fileURL: fileURL, session: session)
+        await rollbackFailedStartup(recorder: newRecorder, fileURL: fileURL, session: session)
         return MukiStartRecordingOutcome(
           ok: false,
           sessionId: nil,
@@ -432,8 +434,7 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
         )
       )
     } catch {
-      rollbackFailedStartup(recorder: newRecorder, fileURL: fileURL, session: session)
-      await endAllLiveActivities()
+      await rollbackFailedStartup(recorder: newRecorder, fileURL: fileURL, session: session)
       return MukiStartRecordingOutcome(
         ok: false,
         sessionId: nil,
@@ -474,7 +475,7 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
     recorder failedRecorder: AVAudioRecorder,
     fileURL: URL,
     session: AVAudioSession
-  ) {
+  ) async {
     stopMeterSampling()
     failedRecorder.stop()
     try? FileManager.default.removeItem(at: fileURL)
@@ -485,6 +486,7 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
     activeStartedAt = nil
     activeLiveActivityId = nil
     try? session.setActive(false, options: [.notifyOthersOnDeactivation])
+    await endAllLiveActivities()
     try? store.saveRuntimeState(.idle)
     broadcastStateChange()
   }

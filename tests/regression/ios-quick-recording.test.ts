@@ -655,4 +655,74 @@ describe('iOS Quick Recording: State Machine, Live Activity Sync, Review & Recov
     expect(reconciled.liveActivity.active).toBe(false);
     expect(h.getCounts().endLiveActivityCalls).toBe(1);
   });
+
+  it('preserves mandatory Live Activity requirement across AudioRecordingIntent foreground permission continuation while keeping RN foreground recording separate', async () => {
+    // 1. Swift contract check: StartThoughtRecordingIntent (AudioRecordingIntent) MUST pass
+    //    requireLiveActivity: true even after requestToContinueInForeground()
+    const intentsSwift = readRepoFile('native/ios/QuickRecording/Shared/MukiRecordingIntents.swift');
+    const startIntentBlock = intentsSwift.slice(
+      intentsSwift.indexOf('public struct StartThoughtRecordingIntent'),
+      intentsSwift.indexOf('public struct StopThoughtRecordingIntent')
+    );
+    expect(startIntentBlock).toContain('requestToContinueInForeground(');
+    expect(startIntentBlock).toContain('requireLiveActivity: true');
+    expect(startIntentBlock).not.toContain('requireLiveActivity: false');
+
+    // Ordinary non-AudioRecordingIntent foreground entry points keep requireLiveActivity: false
+    const shortcutBlock = intentsSwift.slice(
+      intentsSwift.indexOf('public struct RecordThoughtShortcutIntent')
+    );
+    expect(shortcutBlock).toContain('requireLiveActivity: false');
+    const rnModuleSwift = readRepoFile(
+      'native/ios/QuickRecording/App/MukiIosQuickRecordingModule.swift'
+    );
+    expect(rnModuleSwift).toContain('requireLiveActivity: false');
+
+    // Coordinator clears stale permissionRequired flag once granted and cleans Live Activities in rollback
+    const coordinatorSwift = readRepoFile(
+      'native/ios/QuickRecording/App/MukiQuickRecordingCoordinator.swift'
+    );
+    const rollbackIdx = coordinatorSwift.indexOf('private func rollbackFailedStartup(');
+    const rollbackBlock = coordinatorSwift.slice(rollbackIdx, rollbackIdx + 650);
+    expect(rollbackBlock).toContain('failedRecorder.stop()');
+    expect(rollbackBlock).toContain('removeItem(at: fileURL)');
+    expect(rollbackBlock).toContain('session.setActive(false');
+    expect(rollbackBlock).toContain('await endAllLiveActivities()');
+    expect(rollbackBlock).toContain('store.saveRuntimeState(.idle)');
+
+    // 2. Controller lifecycle simulation: permission undetermined -> granted in foreground ->
+    //    Live Activity disabled/fails -> rolls back cleanly without leaving recording running
+    let micPerm: MicrophonePermissionStatus = 'undetermined';
+    let rollbackStops = 0;
+    const h = createHarness({
+      getMicrophonePermission: async () => micPerm,
+      requestMicrophonePermission: async () => {
+        micPerm = 'granted';
+        return 'granted';
+      },
+      startNativeRecording: async () => ({
+        ok: false,
+        liveActivityActive: false,
+        liveActivityDisabled: true,
+        errorMessage:
+          'Live Activities are turned off for Muki. Enable Live Activities in iOS Settings to record in the background.',
+      }),
+      stopNativeRecording: async () => {
+        rollbackStops += 1;
+        return { ok: true, recording: null };
+      },
+    });
+
+    const snap = await h.controller.startRecording('control_center', {
+      requireLiveActivity: true,
+    });
+    expect(micPerm).toBe('granted');
+    expect(snap.state).toBe('Failed');
+    expect(snap.permissionDenied).toBe(false);
+    expect(snap.liveActivityDisabled).toBe(true);
+    expect(snap.liveActivity.active).toBe(false);
+    expect(snap.activeSessionId).toBeNull();
+    expect(rollbackStops).toBe(0);
+    expect(h.getCounts().endLiveActivityCalls).toBe(1);
+  });
 });
