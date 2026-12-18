@@ -53,6 +53,10 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
   private var isPausedState = false
   private var activeLiveActivityId: String?
   private var lastLiveActivityUpdateAt: Date = .distantPast
+  private var lastPushedAudioLevel: Double = 0.42
+  private var isLiveActivityUpdateInFlight = false
+  private let liveActivityMinMeterInterval: TimeInterval = 0.65
+  private let liveActivityRoutineInterval: TimeInterval = 1.10
   private var wavePhase = 0
   private var isStarting = false
   private var activeStopTask: Task<MukiStopRecordingOutcome, Never>?
@@ -474,8 +478,10 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
     segmentStartedAt = startedAt
     accumulatedDurationSeconds = 0
     isPausedState = false
-    wavePhase = 0
+    wavePhase = 1
+    lastPushedAudioLevel = 0.42
     lastLiveActivityUpdateAt = Date()
+    isLiveActivityUpdateInFlight = false
     waveformSamples = []
 
     startMeterSampling()
@@ -515,7 +521,8 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
         startedAt: activeStartedAt ?? now,
         pausedElapsedSeconds: accumulatedDurationSeconds,
         audioLevel: 0.08,
-        statusText: "Paused"
+        statusText: "Paused",
+        force: true
       )
       broadcastStateChange()
       return true
@@ -529,13 +536,15 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
       let effectiveStartedAt = now.addingTimeInterval(-accumulatedDurationSeconds)
       activeStartedAt = effectiveStartedAt
       wavePhase += 1
+      lastPushedAudioLevel = 0.42
       await updateActiveLiveActivity(
         sessionId: sessionId,
         isPaused: false,
         startedAt: effectiveStartedAt,
         pausedElapsedSeconds: accumulatedDurationSeconds,
-        audioLevel: 0.35,
-        statusText: "Recording"
+        audioLevel: 0.42,
+        statusText: "Recording",
+        force: true
       )
       broadcastStateChange()
       return true
@@ -670,7 +679,11 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
     )
 
     do {
-      try store.savePendingReview(metadata)
+      if autoSave {
+        try store.enqueueAutoSave(metadata)
+      } else {
+        try store.savePendingReview(metadata)
+      }
     } catch {
       // Preserve the temporary WAV file on disk if metadata persistence fails!
       broadcastStateChange()
@@ -684,11 +697,13 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
 
     broadcastStateChange()
 
-    NotificationCenter.default.post(
-      name: Self.awaitingReviewNotification,
-      object: nil,
-      userInfo: ["recording": metadata.toDictionary()]
-    )
+    if !autoSave {
+      NotificationCenter.default.post(
+        name: Self.awaitingReviewNotification,
+        object: nil,
+        userInfo: ["recording": metadata.toDictionary()]
+      )
+    }
 
     return MukiStopRecordingOutcome(
       ok: true,
@@ -704,11 +719,13 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
 
     var runtime = MukiPersistedRuntimeState.idle
     var pending: MukiPendingReviewMetadata? = nil
+    var autoSaveQueue: [MukiPendingReviewMetadata] = []
     var storageError: String? = nil
 
     do {
       runtime = try store.loadRuntimeState()
       pending = try store.loadPendingReview()
+      autoSaveQueue = try store.loadAutoSaveQueue()
     } catch {
       storageError = error.localizedDescription
     }
@@ -719,6 +736,7 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
       "pausedElapsedMs": Int(accumulatedDurationSeconds * 1000),
       "liveActivityActive": liveActive,
       "permissionRequired": !recordingNow && runtime.permissionRequired,
+      "autoSaveQueue": autoSaveQueue.map { $0.toDictionary() },
     ]
     if let storageError {
       dict["storageError"] = storageError
@@ -763,6 +781,11 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
     }
     if let pendingName = (try? store.loadPendingReview())?.fileName {
       protected.insert(pendingName)
+    }
+    if let queued = try? store.loadAutoSaveQueue() {
+      for item in queued {
+        protected.insert(item.fileName)
+      }
     }
     return (try? store.cleanupStaleFiles(maxAgeMs: maxAgeMs, protectedFileNames: protected)) ?? 0
   }
@@ -839,7 +862,11 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
     )
     let state = MukiRecordingActivityAttributes.ContentState(
       isRecording: true,
+      isPaused: false,
       startedAt: startedAt,
+      pausedElapsedSeconds: 0,
+      audioLevel: 0.42,
+      wavePhase: 1,
       statusText: "Recording",
       sessionId: sessionId
     )
@@ -940,13 +967,19 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
     startedAt: Date,
     pausedElapsedSeconds: Double,
     audioLevel: Double,
-    statusText: String
+    statusText: String,
+    force: Bool = false
   ) async {
     guard #available(iOS 16.1, *) else { return }
+    if !force && isLiveActivityUpdateInFlight {
+      return
+    }
     let activities = Activity<MukiRecordingActivityAttributes>.activities
     guard let activity = activities.first(where: { $0.id == activeLiveActivityId }) ?? activities.first else {
       return
     }
+    isLiveActivityUpdateInFlight = true
+    defer { isLiveActivityUpdateInFlight = false }
     let nextState = MukiRecordingActivityAttributes.ContentState(
       isRecording: true,
       isPaused: isPaused,
@@ -958,6 +991,8 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
       sessionId: sessionId
     )
     await activity.update(ActivityContent(state: nextState, staleDate: nil))
+    lastLiveActivityUpdateAt = Date()
+    lastPushedAudioLevel = audioLevel
   }
 
   // MARK: - Metering & Waveform
@@ -975,14 +1010,21 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
           self.waveformSamples.append((normalized * 100).rounded() / 100)
         }
 
-        // Push live audio level updates to the Dynamic Island & Lock Screen Live Activity (~2 Hz)
+        // Throttle & coalesce ActivityKit meter updates so the visual experience stays responsive
+        // without exceeding ActivityKit's update budget or piling up concurrent updates.
         let now = Date()
+        let elapsedSincePush = now.timeIntervalSince(self.lastLiveActivityUpdateAt)
+        let significantDelta = abs(normalized - self.lastPushedAudioLevel) >= 0.22
+        let shouldPush =
+          !self.isLiveActivityUpdateInFlight &&
+          ((significantDelta && elapsedSincePush >= self.liveActivityMinMeterInterval) ||
+            elapsedSincePush >= self.liveActivityRoutineInterval)
+
         if
+          shouldPush,
           let sessionId = self.activeSessionId,
-          let startedAt = self.activeStartedAt,
-          now.timeIntervalSince(self.lastLiveActivityUpdateAt) >= 0.45
+          let startedAt = self.activeStartedAt
         {
-          self.lastLiveActivityUpdateAt = now
           self.wavePhase += 1
           await self.updateActiveLiveActivity(
             sessionId: sessionId,
@@ -990,7 +1032,8 @@ public final class MukiQuickRecordingCoordinator: NSObject, AVAudioRecorderDeleg
             startedAt: startedAt,
             pausedElapsedSeconds: self.accumulatedDurationSeconds,
             audioLevel: normalized,
-            statusText: "Recording"
+            statusText: "Recording",
+            force: false
           )
         }
       }

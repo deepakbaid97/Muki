@@ -8,6 +8,7 @@ import {
   QuickRecordingControllerDeps,
   QuickRecordingSessionController,
   QuickRecordingState,
+  shouldPushLiveActivityMeterUpdate,
   TEMP_RECORDING_MAX_AGE_MS,
 } from '../../src/core/usecases/quick-recording-session';
 
@@ -766,17 +767,39 @@ describe('iOS Quick Recording: State Machine, Live Activity Sync, Review & Recov
     );
     expect(widgetSwift).toContain('struct MukiMascotView');
     expect(widgetSwift).toContain('struct MukiWaveBarsView');
+    expect(widgetSwift).toContain('Label("Muki Capture", image: "muki_capture")');
     expect(widgetSwift).toContain('TogglePauseThoughtRecordingIntent()');
     expect(widgetSwift).toContain('Button(intent: StartThoughtRecordingIntent())');
     expect(widgetSwift).not.toContain('systemName: "mic.fill"');
     expect(widgetSwift).not.toContain('systemImage: "mic.fill"');
+
+    // Custom Muki SF Symbol asset catalog is present and wired into widget Resources build phase
+    const symbolSvg = readRepoFile(
+      'native/ios/QuickRecording/Widget/Assets.xcassets/muki_capture.symbolset/muki_capture.svg'
+    );
+    expect(symbolSvg).toContain('Template v.3.0');
+    expect(symbolSvg).toContain('id="Regular-M"');
+    const pluginSrc = readRepoFile('plugins/withIosQuickRecording.cjs');
+    expect(pluginSrc).toContain('Assets.xcassets');
+
+    // Background intents must never silently ignore stop failures
+    expect(intentsSwift).toContain('case stopFailed(String)');
+    expect(stopIntentBlock).toContain('throw MukiRecordingIntentError.stopFailed');
+
+    // Durable auto-save queue in shared App Group store
+    const sharedSwift = readRepoFile(
+      'native/ios/QuickRecording/Shared/MukiQuickRecordingShared.swift'
+    );
+    expect(sharedSwift).toContain('auto_save_queue.json');
+    expect(sharedSwift).toContain('public func enqueueAutoSave(');
+    expect(sharedSwift).toContain('public func loadAutoSaveQueue()');
 
     const modalSrc = readRepoFile('src/ui/components/QuickRecordingReviewModal.tsx');
     expect(modalSrc).not.toContain("state === 'Processing' ||");
     expect(modalSrc).toContain('isAutoSaving');
   });
 
-  it('supports pausing and resuming an active quick recording in the controller', async () => {
+  it('supports pausing and resuming an active quick recording and reconciles paused native state', async () => {
     let paused = false;
     let clock = 1_000_000;
     const h = createHarness({
@@ -800,5 +823,145 @@ describe('iOS Quick Recording: State Machine, Live Activity Sync, Review & Recov
     expect(resumedSnap.state).toBe('Recording');
     expect(resumedSnap.isPaused).toBe(false);
     expect(resumedSnap.startedAtMs).toBe(clock - 4_000);
+
+    // Reconciling a paused native recording preserves paused state and elapsed time
+    const hSync = createHarness();
+    hSync.setNativeStatus({
+      isRecording: true,
+      isPaused: true,
+      pausedElapsedMs: 12_500,
+      sessionId: 'ios_paused_1',
+      entryPoint: 'control_center',
+      startedAtMs: 900_000,
+      liveActivityActive: true,
+      permissionRequired: false,
+      pendingReview: null,
+    });
+    const synced = await hSync.controller.reconcileOnLaunch();
+    expect(synced.state).toBe('Recording');
+    expect(synced.isPaused).toBe(true);
+    expect(synced.pausedElapsedMs).toBe(12_500);
+  });
+
+  it('drains durably queued background auto-saves exactly once without opening a blocking review modal', async () => {
+    const q1 = makeTempRecording({ id: 'ios_auto_1', autoSave: true });
+    const q2 = makeTempRecording({ id: 'ios_auto_2', autoSave: true });
+
+    const h = createHarness();
+    h.setNativeStatus({
+      isRecording: false,
+      sessionId: null,
+      entryPoint: null,
+      startedAtMs: null,
+      liveActivityActive: false,
+      permissionRequired: false,
+      pendingReview: null,
+      autoSaveQueue: [q1, q2],
+    });
+
+    // Simulate concurrent foreground/event reconciliations
+    const [s1, s2] = await Promise.all([
+      h.controller.reconcileOnLaunch(),
+      h.controller.reconcileOnLaunch(),
+    ]);
+
+    expect(s1.state).toBe('Idle');
+    expect(s2.state).toBe('Idle');
+    expect(h.savedDrafts.map((d) => d.id)).toEqual(['ios_auto_1', 'ios_auto_2']);
+    expect(h.acknowledgedSavedIds).toEqual(['ios_auto_1', 'ios_auto_2']);
+    expect(h.processedMemoryIds).toEqual(['mem_1', 'mem_2']);
+  });
+
+  it('preserves temp audio on auto-save failure and recovers on retry without creating duplicate memories', async () => {
+    const qFail = makeTempRecording({ id: 'ios_auto_retry', autoSave: true });
+    let shouldFailSave = true;
+
+    const h = createHarness({
+      saveVoiceDraft: async (recording) => {
+        if (shouldFailSave) {
+          throw new Error('Disk full');
+        }
+        return { memoryId: `mem_${recording.id}` };
+      },
+    });
+    h.setNativeStatus({
+      isRecording: false,
+      sessionId: null,
+      entryPoint: null,
+      startedAtMs: null,
+      liveActivityActive: false,
+      permissionRequired: false,
+      pendingReview: null,
+      autoSaveQueue: [qFail],
+    });
+
+    // First attempt fails: temp recording MUST NOT be acknowledged or deleted
+    await h.controller.reconcileOnLaunch();
+    expect(h.acknowledgedSavedIds).toEqual([]);
+    expect(h.deletedTempIds).toEqual([]);
+    expect(h.processedMemoryIds).toEqual([]);
+
+    // Next launch succeeds and processes exactly once
+    shouldFailSave = false;
+    await h.controller.reconcileOnLaunch();
+    expect(h.acknowledgedSavedIds).toEqual(['ios_auto_retry']);
+    expect(h.processedMemoryIds).toEqual(['mem_ios_auto_retry']);
+
+    // Subsequent launch with stale queue snapshot must NOT duplicate
+    await h.controller.reconcileOnLaunch();
+    expect(h.processedMemoryIds).toEqual(['mem_ios_auto_retry']);
+  });
+
+  it('throttles routine ActivityKit meter updates while allowing immediate state-change pushes', () => {
+    // Routine micro-change within 400ms is throttled
+    expect(
+      shouldPushLiveActivityMeterUpdate({
+        elapsedSinceLastPushMs: 400,
+        currentLevel: 0.48,
+        lastPushedLevel: 0.42,
+        updateInFlight: false,
+      })
+    ).toBe(false);
+
+    // Concurrent in-flight update is coalesced/skipped
+    expect(
+      shouldPushLiveActivityMeterUpdate({
+        elapsedSinceLastPushMs: 2_000,
+        currentLevel: 0.9,
+        lastPushedLevel: 0.2,
+        updateInFlight: true,
+      })
+    ).toBe(false);
+
+    // Significant voice delta after minInterval (650ms) passes
+    expect(
+      shouldPushLiveActivityMeterUpdate({
+        elapsedSinceLastPushMs: 700,
+        currentLevel: 0.78,
+        lastPushedLevel: 0.42,
+        updateInFlight: false,
+      })
+    ).toBe(true);
+
+    // Routine cadence after 1100ms passes even for subtle changes
+    expect(
+      shouldPushLiveActivityMeterUpdate({
+        elapsedSinceLastPushMs: 1_150,
+        currentLevel: 0.45,
+        lastPushedLevel: 0.42,
+        updateInFlight: false,
+      })
+    ).toBe(true);
+
+    // Explicit state transitions (pause/resume) always bypass throttling
+    expect(
+      shouldPushLiveActivityMeterUpdate({
+        elapsedSinceLastPushMs: 10,
+        currentLevel: 0.08,
+        lastPushedLevel: 0.08,
+        updateInFlight: true,
+        force: true,
+      })
+    ).toBe(true);
   });
 });

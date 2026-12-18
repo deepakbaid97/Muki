@@ -112,6 +112,10 @@ export async function getIosQuickRecordingStatus(
   }
   try {
     const raw = await mod.getStatus();
+    const rawQueue = Array.isArray(raw?.autoSaveQueue) ? raw.autoSaveQueue : [];
+    const autoSaveQueue = rawQueue
+      .map((item) => normalizePendingRecording(item))
+      .filter((item): item is PendingQuickRecording => item !== null);
     return {
       isRecording: Boolean(raw?.isRecording),
       isPaused: Boolean(raw?.isPaused),
@@ -123,6 +127,7 @@ export async function getIosQuickRecordingStatus(
       permissionRequired: Boolean(raw?.permissionRequired),
       storageError: typeof raw?.storageError === 'string' ? raw.storageError : null,
       pendingReview: normalizePendingRecording(raw?.pendingReview),
+      autoSaveQueue,
     };
   } catch {
     return {

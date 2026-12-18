@@ -5,6 +5,7 @@ public enum MukiQuickRecordingConstants {
   public static let appGroupId = "group.app.muki.assistant"
   public static let tempFolderName = "muki_quick_temp"
   public static let pendingReviewFileName = "pending_review.json"
+  public static let autoSaveQueueFileName = "auto_save_queue.json"
   public static let runtimeStateFileName = "runtime_state.json"
   public static let controlWidgetKind = "app.muki.assistant.RecordThoughtControl"
   public static let lockScreenWidgetKind = "app.muki.assistant.LockScreenRecordWidget"
@@ -199,6 +200,10 @@ public final class MukiQuickRecordingStore {
     return try tempDirectoryURL().appendingPathComponent(MukiQuickRecordingConstants.pendingReviewFileName)
   }
 
+  private func autoSaveQueueFileURL() throws -> URL {
+    return try tempDirectoryURL().appendingPathComponent(MukiQuickRecordingConstants.autoSaveQueueFileName)
+  }
+
   private func runtimeStateFileURL() throws -> URL {
     return try tempDirectoryURL().appendingPathComponent(MukiQuickRecordingConstants.runtimeStateFileName)
   }
@@ -272,10 +277,68 @@ public final class MukiQuickRecordingStore {
     }
   }
 
+  /// Durably appends a background-stopped recording to `auto_save_queue.json` (deduplicated by ID).
+  /// Allows multiple background captures before Muki opens without overwriting earlier recordings.
+  public func enqueueAutoSave(_ item: MukiPendingReviewMetadata) throws {
+    try queue.sync {
+      let targetURL = try autoSaveQueueFileURL()
+      var existing: [MukiPendingReviewMetadata] = []
+      if
+        fileManager.fileExists(atPath: targetURL.path),
+        let data = try? Data(contentsOf: targetURL),
+        let decoded = try? JSONDecoder().decode([MukiPendingReviewMetadata].self, from: data)
+      {
+        existing = decoded
+      }
+      if !existing.contains(where: { $0.id == item.id }) {
+        existing.append(item)
+      }
+      do {
+        let data = try JSONEncoder().encode(existing)
+        try data.write(to: targetURL, options: [.atomic])
+      } catch {
+        throw MukiQuickRecordingStoreError.persistenceFailed(
+          fileName: MukiQuickRecordingConstants.autoSaveQueueFileName,
+          underlying: error.localizedDescription
+        )
+      }
+    }
+  }
+
+  public func loadAutoSaveQueue() throws -> [MukiPendingReviewMetadata] {
+    return try queue.sync {
+      let dir = try tempDirectoryURL()
+      let queueURL = dir.appendingPathComponent(MukiQuickRecordingConstants.autoSaveQueueFileName)
+      guard fileManager.fileExists(atPath: queueURL.path) else {
+        return []
+      }
+      guard
+        let data = try? Data(contentsOf: queueURL),
+        let decoded = try? JSONDecoder().decode([MukiPendingReviewMetadata].self, from: data)
+      else {
+        return []
+      }
+      let valid = decoded.filter { item in
+        fileManager.fileExists(atPath: dir.appendingPathComponent(item.fileName).path)
+      }
+      if valid.count != decoded.count {
+        if valid.isEmpty {
+          try? fileManager.removeItem(at: queueURL)
+        } else if let pruned = try? JSONEncoder().encode(valid) {
+          try? pruned.write(to: queueURL, options: [.atomic])
+        }
+      }
+      return valid
+    }
+  }
+
   public func deleteTemporaryRecording(id: String) throws {
     try queue.sync {
       let dir = try tempDirectoryURL()
       let reviewURL = dir.appendingPathComponent(MukiQuickRecordingConstants.pendingReviewFileName)
+      let queueURL = dir.appendingPathComponent(MukiQuickRecordingConstants.autoSaveQueueFileName)
+      var deletedAudio = false
+
       if
         let data = try? Data(contentsOf: reviewURL),
         let decoded = try? JSONDecoder().decode(MukiPendingReviewMetadata.self, from: data),
@@ -286,7 +349,30 @@ public final class MukiQuickRecordingStore {
           try? fileManager.removeItem(at: audioURL)
         }
         try? fileManager.removeItem(at: reviewURL)
-      } else {
+        deletedAudio = true
+      }
+
+      if
+        fileManager.fileExists(atPath: queueURL.path),
+        let data = try? Data(contentsOf: queueURL),
+        let decoded = try? JSONDecoder().decode([MukiPendingReviewMetadata].self, from: data)
+      {
+        if let matched = decoded.first(where: { $0.id == id }) {
+          let audioURL = dir.appendingPathComponent(matched.fileName)
+          if fileManager.fileExists(atPath: audioURL.path) {
+            try? fileManager.removeItem(at: audioURL)
+          }
+          let remaining = decoded.filter { $0.id != id }
+          if remaining.isEmpty {
+            try? fileManager.removeItem(at: queueURL)
+          } else if let encoded = try? JSONEncoder().encode(remaining) {
+            try? encoded.write(to: queueURL, options: [.atomic])
+          }
+          deletedAudio = true
+        }
+      }
+
+      if !deletedAudio {
         let candidate = dir.appendingPathComponent("quick_\(id).wav")
         if fileManager.fileExists(atPath: candidate.path) {
           try? fileManager.removeItem(at: candidate)

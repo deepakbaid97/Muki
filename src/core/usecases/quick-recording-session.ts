@@ -69,6 +69,39 @@ export interface NativeQuickRecordingStatus {
   readonly permissionRequired: boolean;
   readonly storageError?: string | null;
   readonly pendingReview: PendingQuickRecording | null;
+  readonly autoSaveQueue?: readonly PendingQuickRecording[];
+}
+
+export interface AutoSaveDrainResult {
+  readonly savedIds: readonly string[];
+  readonly failedIds: readonly string[];
+  readonly skippedDuplicateIds: readonly string[];
+}
+
+/**
+ * Pure decision helper mirroring MukiQuickRecordingCoordinator's ActivityKit
+ * update throttling policy so unit/regression tests can verify throttling guarantees.
+ */
+export function shouldPushLiveActivityMeterUpdate(params: {
+  readonly elapsedSinceLastPushMs: number;
+  readonly currentLevel: number;
+  readonly lastPushedLevel: number;
+  readonly updateInFlight: boolean;
+  readonly force?: boolean;
+  readonly minIntervalMs?: number;
+  readonly routineIntervalMs?: number;
+  readonly significantDelta?: number;
+}): boolean {
+  if (params.force) return true;
+  if (params.updateInFlight) return false;
+  const minInterval = params.minIntervalMs ?? 650;
+  const routineInterval = params.routineIntervalMs ?? 1100;
+  const deltaThreshold = params.significantDelta ?? 0.22;
+  const significantDelta = Math.abs(params.currentLevel - params.lastPushedLevel) >= deltaThreshold;
+  return (
+    (significantDelta && params.elapsedSinceLastPushMs >= minInterval) ||
+    params.elapsedSinceLastPushMs >= routineInterval
+  );
 }
 
 export interface QuickRecordingControllerDeps {
@@ -162,6 +195,8 @@ export class QuickRecordingSessionController {
   private inFlightOp: Promise<QuickRecordingSnapshot> | null = null;
   private inFlightStop: Promise<QuickRecordingSnapshot> | null = null;
   private processingCancelledForId: string | null = null;
+  private readonly inFlightAutoSaveIds = new Set<string>();
+  private readonly completedAutoSaveIds = new Set<string>();
   private readonly now: () => number;
 
   constructor(private readonly deps: QuickRecordingControllerDeps) {
@@ -545,6 +580,12 @@ export class QuickRecordingSessionController {
         await this.deps.endLiveActivity().catch(() => {});
       }
 
+      // Drain any durably queued background auto-save recordings exactly once,
+      // without opening a blocking review sheet.
+      if (native.autoSaveQueue && native.autoSaveQueue.length > 0) {
+        await this.drainAutoSaveQueue(native.autoSaveQueue);
+      }
+
       if (native.isRecording && native.sessionId) {
         const startedAtMs = native.startedAtMs ?? this.now();
         return this.transition({
@@ -626,6 +667,53 @@ export class QuickRecordingSessionController {
     } catch {
       return this.snapshot;
     }
+  }
+
+  /**
+   * Processes durably queued background auto-save recordings exactly once without
+   * opening a blocking review modal:
+   * - Deduplicates concurrent or repeated calls by recording ID (no duplicate memories/transcriptions).
+   * - If `saveVoiceDraft` fails, preserves the temporary file & queue slot for later recovery.
+   * - If `processSavedVoiceDraft` fails after saving, the permanent vault audio & memory remain
+   *   intact and the temp slot is already acknowledged so retries never create duplicates.
+   */
+  async drainAutoSaveQueue(
+    items: readonly PendingQuickRecording[]
+  ): Promise<AutoSaveDrainResult> {
+    const savedIds: string[] = [];
+    const failedIds: string[] = [];
+    const skippedDuplicateIds: string[] = [];
+
+    for (const item of items) {
+      if (!item.id || !item.uri) continue;
+      if (this.completedAutoSaveIds.has(item.id) || this.inFlightAutoSaveIds.has(item.id)) {
+        skippedDuplicateIds.push(item.id);
+        continue;
+      }
+
+      this.inFlightAutoSaveIds.add(item.id);
+      try {
+        const saved = await this.deps.saveVoiceDraft(item);
+        // Vault persistence succeeded — mark completed before acknowledging temp slot & transcribing
+        // so a transcription error can never trigger duplicate memory creation.
+        this.completedAutoSaveIds.add(item.id);
+        await this.deps.acknowledgeTemporaryRecordingSaved(item.id).catch(() => {});
+        savedIds.push(item.id);
+
+        try {
+          await this.deps.processSavedVoiceDraft(saved.memoryId);
+        } catch {
+          // Audio & memory entry are already safely persisted in Muki; user can retry inside the note.
+        }
+      } catch {
+        // Save failed: keep temporary audio & queue item intact for recovery on next launch.
+        failedIds.push(item.id);
+      } finally {
+        this.inFlightAutoSaveIds.delete(item.id);
+      }
+    }
+
+    return { savedIds, failedIds, skippedDuplicateIds };
   }
 
   /**

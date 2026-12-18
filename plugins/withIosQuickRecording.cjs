@@ -79,6 +79,20 @@ function ensureArrayContains(arr, item) {
   return next;
 }
 
+function copyDirRecursive(srcDir, destDir) {
+  if (!fs.existsSync(srcDir)) return;
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name);
+    const destPath = path.join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      copyDirRecursive(srcPath, destPath);
+    } else {
+      fs.copyFileSync(srcPath, destPath);
+    }
+  }
+}
+
 function withIosQuickRecording(config) {
   // 1. Main app entitlements: App Group for shared temp recording & state handoff
   config = withEntitlementsPlist(config, (mod) => {
@@ -151,6 +165,10 @@ function withIosQuickRecording(config) {
         const destPath = path.join(widgetDestDir, file.name);
         fs.copyFileSync(srcPath, destPath);
       }
+
+      const widgetAssetsSrc = path.join(sourceBase, 'Widget', 'Assets.xcassets');
+      const widgetAssetsDest = path.join(widgetDestDir, 'Assets.xcassets');
+      copyDirRecursive(widgetAssetsSrc, widgetAssetsDest);
 
       fs.writeFileSync(path.join(widgetDestDir, 'Info.plist'), WIDGET_INFO_PLIST, 'utf8');
       fs.writeFileSync(
@@ -229,6 +247,7 @@ function withIosQuickRecording(config) {
       const widgetGroup = xcodeProject.addPbxGroup(
         [
           ...WIDGET_SOURCE_FILES.map((f) => f.name),
+          'Assets.xcassets',
           'Info.plist',
           `${WIDGET_TARGET_NAME}.entitlements`,
         ],
@@ -245,7 +264,7 @@ function withIosQuickRecording(config) {
       );
 
       xcodeProject.addBuildPhase(
-        [],
+        [`${WIDGET_TARGET_NAME}/Assets.xcassets`],
         'PBXResourcesBuildPhase',
         'Resources',
         widgetTarget.uuid

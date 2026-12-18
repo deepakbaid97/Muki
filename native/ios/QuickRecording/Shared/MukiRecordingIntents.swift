@@ -4,10 +4,11 @@ import Foundation
 @available(iOS 16.0, *)
 public enum MukiRecordingIntentError: Error, CustomLocalizedStringResourceConvertible {
   case startupFailed(String)
+  case stopFailed(String)
 
   public var localizedStringResource: LocalizedStringResource {
     switch self {
-    case .startupFailed(let message):
+    case .startupFailed(let message), .stopFailed(let message):
       return LocalizedStringResource(stringLiteral: message)
     }
   }
@@ -16,13 +17,18 @@ public enum MukiRecordingIntentError: Error, CustomLocalizedStringResourceConver
 /// Primary iOS 18+ Control Center, Lock Screen Control, Lock Screen Widget, and Action Button Control intent.
 /// Adopts `AudioRecordingIntent` + `LiveActivityIntent` so iOS allows background audio
 /// recording over other apps while displaying the system indicator and mandatory Live Activity.
-/// Pressing again while already recording toggles cleanly to stop & auto-save in the background.
+///
+/// Action Button behavior note:
+/// iOS does not expose physical Action Button press-down / release events to third-party App Intents.
+/// Therefore this Control intentionally acts as a predictable start/stop toggle: pressing once starts
+/// background recording (with Muki's Dynamic Island as the primary Pause/Resume & Stop interface),
+/// and pressing again stops and durably queues the recording for background auto-save.
 /// If Live Activities are disabled or fail to start, startup is rolled back and an error is thrown.
 @available(iOS 18.0, *)
 public struct StartThoughtRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
   public static var title: LocalizedStringResource = "Record a thought"
   public static var description = IntentDescription(
-    "Start or stop recording a voice thought in Muki in the background (requires iOS 18+ and Live Activities)."
+    "Toggle background voice recording in Muki from Control Center, the Lock Screen, or the Action Button (iOS 18+)."
   )
   public static var openAppWhenRun: Bool = false
 
@@ -31,10 +37,15 @@ public struct StartThoughtRecordingIntent: AudioRecordingIntent, LiveActivityInt
   @MainActor
   public func perform() async throws -> some IntentResult {
     #if !MUKI_WIDGET_EXTENSION
-    // Toggle behavior: if a quick recording is already active (or paused), pressing
-    // the Control Center button or Action Button again stops and auto-saves it in the background.
+    // Predictable start/stop toggle: if a quick recording is already active (or paused), pressing
+    // the Control Center button or Action Button again stops and durably queues it for auto-save.
     if MukiQuickRecordingCoordinator.shared.hasActiveSession {
-      _ = await MukiQuickRecordingCoordinator.shared.stopRecording(autoSave: true)
+      let stopOutcome = await MukiQuickRecordingCoordinator.shared.stopRecording(autoSave: true)
+      if !stopOutcome.ok {
+        throw MukiRecordingIntentError.stopFailed(
+          stopOutcome.errorMessage ?? "Could not finish saving your Muki recording."
+        )
+      }
       return .result()
     }
 
@@ -94,11 +105,12 @@ public struct TogglePauseThoughtRecordingIntent: LiveActivityIntent {
 
 /// Triggered from the Expanded Dynamic Island or Lock Screen Live Activity
 /// to stop the active recording cleanly in the background without forcing Muki to the foreground.
+/// Never silently swallows stop or metadata persistence failures.
 @available(iOS 16.1, *)
 public struct StopThoughtRecordingIntent: LiveActivityIntent {
   public static var title: LocalizedStringResource = "Stop recording"
   public static var description = IntentDescription(
-    "Stop recording your thought in the background and queue it to save in Muki."
+    "Stop recording your thought in the background and durably queue it to auto-save in Muki."
   )
   public static var openAppWhenRun: Bool = false
 
@@ -107,7 +119,12 @@ public struct StopThoughtRecordingIntent: LiveActivityIntent {
   @MainActor
   public func perform() async throws -> some IntentResult {
     #if !MUKI_WIDGET_EXTENSION
-    _ = await MukiQuickRecordingCoordinator.shared.stopRecording(autoSave: true)
+    let outcome = await MukiQuickRecordingCoordinator.shared.stopRecording(autoSave: true)
+    if !outcome.ok {
+      throw MukiRecordingIntentError.stopFailed(
+        outcome.errorMessage ?? "Could not finish saving your Muki recording."
+      )
+    }
     #endif
     return .result()
   }

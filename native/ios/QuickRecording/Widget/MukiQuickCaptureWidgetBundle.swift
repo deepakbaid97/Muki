@@ -172,14 +172,16 @@ private struct MukiWaveBarsView: View {
     if isPaused {
       return max(3.5, barWidth * 1.15)
     }
-    let clampedLevel = max(0.2, min(1.0, audioLevel))
+    // Keep a visible minimum amplitude floor so the recording state remains unmistakable
+    // even when ActivityKit throttles routine microphone-level updates.
+    let clampedLevel = max(0.32, min(1.0, audioLevel))
     let center = Double(barCount - 1) / 2.0
     let dist = abs(Double(index) - center) / max(1.0, center)
     let envelope = 1.0 - (dist * 0.42)
     let phaseAngle = Double(wavePhase) * 1.15 + Double(index) * 0.92
     let ripple = 0.55 + 0.45 * abs(sin(phaseAngle))
-    let ratio = max(0.22, min(1.0, clampedLevel * envelope * ripple))
-    return max(4.0, maxBarHeight * CGFloat(ratio))
+    let ratio = max(0.28, min(1.0, clampedLevel * envelope * ripple))
+    return max(4.5, maxBarHeight * CGFloat(ratio))
   }
 
   var body: some View {
@@ -220,11 +222,11 @@ struct MukiRecordThoughtControlWidget: ControlWidget {
   var body: some ControlWidgetConfiguration {
     StaticControlConfiguration(kind: MukiQuickRecordingConstants.controlWidgetKind) {
       ControlWidgetButton(action: StartThoughtRecordingIntent()) {
-        Label("Muki Capture", systemImage: "waveform.badge.mic")
+        Label("Muki Capture", image: "muki_capture")
       }
     }
     .displayName("Muki Quick Capture")
-    .description("Start or stop a background voice thought with Muki and Dynamic Island.")
+    .description("Tap (or press Action Button) to start or stop a background Muki recording.")
   }
 }
 
@@ -332,9 +334,15 @@ struct MukiRecordingLiveActivityWidget: Widget {
               .foregroundStyle(.white)
               .frame(maxWidth: 38, alignment: .trailing)
           } else if context.state.isPaused {
-            Image(systemName: "pause.fill")
-              .font(.system(size: 10, weight: .bold))
-              .foregroundStyle(MukiWidgetPalette.pausedTint)
+            HStack(spacing: 3) {
+              Image(systemName: "pause.fill")
+                .font(.system(size: 9.5, weight: .bold))
+                .foregroundStyle(MukiWidgetPalette.pausedTint)
+              Text(formatElapsedSeconds(context.state.pausedElapsedSeconds))
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(MukiWidgetPalette.pausedTint)
+            }
           } else {
             Text("0:00")
               .font(.system(size: 11.5, design: .monospaced))
